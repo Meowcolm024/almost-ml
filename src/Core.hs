@@ -11,7 +11,7 @@ type Id = Int
 
 data Type = TV Id | TC Name [Type] deriving (Show, Eq)
 
-data Pattern = Any | Capture Id | Is Lit | Node Int [Pattern] deriving (Show)
+data Pattern = Any | Capture Id | Is Lit | Node Int [Pattern] | WholePayload Int Int Id deriving (Show)
 
 data Core = Core Type Term deriving (Show)
 
@@ -120,12 +120,22 @@ patternOf types env t = \case
   ConP n ps -> do
     (u, b) <- instantiate env n
     case (b, u, ps) of
-      (Constructor k, TC "->" [a, r], [p]) -> unify t r >> nodes k [a] [p]
-      (Constructor k, TC "->" [a, r], [p, q]) -> unify t r >> nodes k [a] [TupleP [p, q]]
+      (Constructor k, TC "->" [a, r], [p]) -> unify t r >> payload k a p
+      (Constructor k, TC "->" [a, r], [p, q]) -> unify t r >> payload k a (TupleP [p, q])
       (Constructor _, TC "->" _, _) -> failure "missing constructor argument"
       (Constructor k, _, []) -> unify t u >> pure (Node k [], [])
       _ -> failure ("invalid constructor pattern " ++ show n)
   where
+    -- Decide layout from the declared argument before unification. A generic
+    -- constructor like SOME always has one slot, even at a product type.
+    payload k a@(TC "*" fields) p = do
+      (q, vars) <- patternOf types env a p
+      case q of
+        Node 0 parts -> pure (Node k parts, vars)
+        Capture i -> pure (WholePayload k (length fields) i, vars)
+        Any -> pure (Node k (map (const Any) fields), vars)
+        _ -> failure "invalid product pattern"
+    payload k a p = nodes k [a] [p]
     nodes k ts ps = do
       pairs <- zipWithM (patternOf types env) ts ps
       pure (Node k (map fst pairs), concatMap snd pairs)
@@ -137,12 +147,18 @@ infer types env = go
     go (Var n) = do
       (t, b) <- instantiate env n
       i <- fresh
-      pure $ Core t $ case (b, t) of
-        (Variable j, _) -> Ref j
-        (Constructor k, TC "->" [a, r]) -> Lam i (Core r (Pack k [Core a (Ref i)]))
-        (Constructor k, _) -> Pack k []
-        (Primitive op, TC "->" [a, r]) -> Lam i (Core r (Op op [Core a (Ref i)]))
-        (Primitive op, _) -> Op op []
+      term <- case (b, t) of
+        (Constructor k, TC "->" [a@(TC "*" fields), r]) -> do
+          ids <- mapM (const fresh) fields
+          let parts = zipWith (\ty' j -> Core ty' (Ref j)) fields ids
+              arm = (Node 0 (map Capture ids), Core r (Pack k parts))
+          pure (Lam i (Core r (Case (Core a (Ref i)) [arm])))
+        (Variable j, _) -> pure (Ref j)
+        (Constructor k, TC "->" [a, r]) -> pure (Lam i (Core r (Pack k [Core a (Ref i)])))
+        (Constructor k, _) -> pure (Pack k [])
+        (Primitive op, TC "->" [a, r]) -> pure (Lam i (Core r (Op op [Core a (Ref i)])))
+        (Primitive op, _) -> pure (Op op [])
+      pure (Core t term)
     go (Ann e ty') = do
       c <- go e
       translate types M.empty ty' >>= unify (typeOf c)
@@ -153,6 +169,15 @@ infer types env = go
       let input = base (if op == "^" then "string" else "int")
       mapM_ (unify input . typeOf) cs
       pure (Core (if op `elem` ["=", "<>", "<", ">", "<=", ">="] then base "bool" else input) (Op op cs))
+    -- The common constructor application needs no intermediate tuple,
+    -- including when optional compiler passes are disabled.
+    go (App (Var n) (Tuple es))
+      | Just (Scheme _ (TC "->" [TC "*" _, _]) (Constructor k)) <- M.lookup n env = do
+          (ctor, _) <- instantiate env n
+          cs <- mapM go es
+          r <- new
+          unify ctor (arrow (TC "*" (map typeOf cs)) r)
+          pure (Core r (Pack k cs))
     go (App a b) = do
       f <- go a
       x <- go b

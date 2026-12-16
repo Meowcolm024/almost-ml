@@ -53,6 +53,16 @@ examples =
     ("fun choose a b x = let val r = if a then (if b then x else \"other\") else \"no\" in print (r ^ x) end val _ = choose true true \"ok\"", "okok"),
     ("fun withK (n:int) = let fun k x = printInt (x+n) in if n<2 then k 1 else k 2 end val _ = withK 4", "6"),
     ("val get = fn SOME x => x | NONE => 0 val _ = printInt (get (SOME 12))", "12"),
+    ("datatype t = Triple of int * int * int fun get (Triple p) = p val make = Triple val pair = (1,2,3) val (a,b,c) = get (make pair) val _ = printInt (a+b+c)", "6"),
+    ("datatype 'a box = Box of 'a fun unbox (Box v) = v val (x,y) = unbox (Box (2,3)) val _ = printInt (x+y+unbox (Box 4))", "9"),
+    ("type pair = int * int datatype t = P of pair | Q of t * t fun pick (Q (P (0,a),P (b,_))) = a+b | pick _ = 0 val _ = printInt (pick (Q (P (0,4),P (5,1))))", "9"),
+    ("fun apply f = f 6 fun inc n = n+1 val _ = printInt (apply inc)", "7"),
+    ("fun apply f x = f x fun inc n = n+1 fun dec n = n-1 val _ = printInt (apply inc 2 + apply dec 1)", "3"),
+    ("fun prepend s t x = s ^ t ^ x fun repeat f n x = if n=0 then x else repeat f (n-1) (f x) val _ = print (repeat (prepend \"a\" \"b\") 2 \"c\")", "ababc"),
+    ("fun effect x = (printInt x; fn y => x+y) fun say n = (printInt n; n) val _ = printInt (effect 1 (say 2))", "123"),
+    ("fun add a b = a+b fun save f = (f 2, f) val (n,g) = save (add 3) val _ = printInt (g n)", "8"),
+    ("fun combine (x,y) z = x+y+z val part = combine (1,2) val _ = printInt (part 3 + part 4)", "13"),
+    ("fun add a b = a+b val p=add 2 val x = if size \"a\"=1 then 4 else 5 val _ = printInt (p x)", "6"),
     ("fun loop 0 = 1 | loop n = n * loop (n-1) val _ = printInt (loop 5)", "120")
   ]
 
@@ -69,7 +79,7 @@ runNative opts c = temporary $ \src -> temporary $ \out -> do
 main :: IO ()
 main = do
   let parse = parseProgram "test"
-      baseline = Options False False False False
+      baseline = Options False False False False False
       checked s = frontend "test" s >>= either fail pure
   case parse "(* (* nested *) *) 2+3*4" of
     Right (Local [] (Prim "+" [_, Prim "*" _])) -> pure ()
@@ -82,6 +92,18 @@ main = do
   invalid (Dec 1 (Return 1))
   invalid (Reset 1 1 (Let 2 (Lit U) [] (Return 2)))
   invalid (Let 2 (Rebuild 1 0) [1] (Return 2))
+  invalid (Tail (Direct 0) [])
+  invalid (Let 2 (Close 0) [1] (Return 2))
+  -- A flat cons and a flat product constructor each allocate exactly once.
+  -- No printing here, so the runtime counters only include the result.
+  flat <- checked "datatype t = Pair of int * int [Pair (1,2)]"
+  forM_ [baseline, defaults] $ \opts -> do
+    (_, stats) <- runNative opts flat
+    assert ("alloc=2 free=2 " `isInfixOf` stats) stats
+  loop <- checked "fun add k x = k+x fun loop f n = if n=0 then 0 else f (loop f (n-1)) val _ = loop (add 1) 4"
+  (_, fast) <- runNative defaults loop
+  (_, slow) <- runNative defaults {analyzeArity = False} loop
+  assert ("alloc=0 " `isInfixOf` fast && not ("alloc=0 " `isInfixOf` slow)) (fast ++ slow)
   forM_ examples $ \(s, expected) -> do
     c <- checked s
     result <- capture (interpret ["arg"] c)

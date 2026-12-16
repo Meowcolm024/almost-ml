@@ -108,6 +108,10 @@ verify table (Function f ps body) = walk M.empty initial M.empty body
               ensure (M.notMember x tokens) "duplicate token"
               walk labels rs (M.insert x n tokens) b
             Let i a xs b -> do
+              case a of
+                Close g -> ensure (maybe False ((> length xs) . length) (M.lookup g table)) "invalid partial application"
+                Direct g -> ensure (M.member g table) "unknown target"
+                _ -> pure ()
               let flags = modes table a xs
               ensure (length flags == length xs) "arity mismatch"
               rs <- foldM consume refs [x | (x, True) <- zip xs flags]
@@ -125,7 +129,11 @@ verify table (Function f ps body) = walk M.empty initial M.empty body
               next (M.fromList [(x, 1) | x <- S.toList (S.insert i saved S.\\ borrowed)]) b
             Jump j x saved -> ensure (M.lookup j labels == Just saved) "invalid continuation" >> exit [x] saved
             Return x -> exit [x] S.empty
-            Tail _ xs -> exit xs S.empty
+            Tail (Direct g) xs -> do
+              ensure (fmap length (M.lookup g table) == Just (length xs)) "tail call arity mismatch"
+              exit xs S.empty
+            Tail Enter [g, x] -> exit [g, x] S.empty
+            Tail _ _ -> Left "invalid tail call"
             Abort -> pure ()
 
 ownership :: Options -> Program -> Either String (Modes, Program)

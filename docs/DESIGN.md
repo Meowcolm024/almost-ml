@@ -44,7 +44,20 @@ with one parameter. `Jump` records the argument and the other live values
 needed at the destination. The backend uses C labels and gotos. Return
 continuations use the C return convention.
 
-Curried functions combine consecutive irrefutable arguments. A known
+Curried functions combine consecutive irrefutable arguments, including
+tuple patterns. Refutable matches and intervening effects stop this process.
+After lifting, the arity pass counts each function's parameters including
+captures. It tracks known closures through local bindings. Supplying too
+few arguments records a larger capture list. Saturation emits a direct
+call. The pass deletes intermediate closures once no uses remain.
+
+For a function that never escapes, all direct callers are visible. If they
+supply the same target and capture count for a higher-order parameter, the
+pass replaces that parameter with individual capture slots. A recursive
+call forwarding the parameter unchanged preserves that information.
+The function reconstructs a closure if it still needs the value. Unknown
+or conflicting targets keep the generic convention. Use `--no-arity` to
+disable this specialization and tuple-argument coalescing. A known
 saturated call passes captures followed by arguments directly. Lifted
 recursive groups share a list of free variables, and references to group
 members reconstruct closures only when used as values. No closure contains
@@ -81,8 +94,14 @@ signatures. A fatal abort terminates the process without unwinding.
 A value is a 64-bit uintptr_t. Odd words hold immediates, including
 nullary constructor tags. Aligned pointers identify objects with a count,
 field count, allocation size, tag, function ID and work-list link. Tuple
-tag 0 and list tags 1 and 2 are reserved. A cons has a separate pair
-payload. Closures use tag -1 and strings use -2. Strings have a byte
+tag 0 and list tags 1 and 2 are reserved. A cons stores head and tail
+directly. The outer product of a declared constructor payload becomes
+fields in the tagged object. Nested tuples retain their own representation.
+Layout follows the declaration after type alias expansion. For example,
+`SOME (x,y)` still has one slot because its payload is a type parameter.
+First-class constructors unpack tuple arguments. A pattern binding the
+whole product reconstructs a tuple, which simplification can remove if
+only its projections are used. Closures use tag -1 and strings use -2. Strings have a byte
 length, trailing NUL and no managed children. The release work list
 uses dead objects themselves, so destroying deep lists is iterative.
 
@@ -99,8 +118,7 @@ native stack frames and compiler data. Profiling is optional.
 
 There is no separate general-purpose inliner or global reuse search.
 Borrowing can extend object lifetimes. A shared parent can make all reuse
-checks fail. Reference-counted projections and separate tuple payloads
-add overhead. Deep non-tail recursion, including the source-level map, can
+checks fail. Reference-counted projections and generic calls add overhead. Deep non-tail recursion, including the source-level map, can
 exhaust the native stack. Prefer tail-recursive folds for large inputs.
 The C runtime assumes a conventional 64-bit pointer ABI. Validation so far
 is on Apple Silicon. See [tests](../test/Spec.hs) and

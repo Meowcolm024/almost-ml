@@ -3,7 +3,8 @@
 Almost ML is a small Standard ML subset compiler written in Haskell.
 It infers types, interprets programs, and compiles them to native executables
 through C11. Its runtime uses reference counting and can reuse uniquely
-owned data structures.
+owned data structures. Constructors store product fields directly, and
+arity analysis removes closures at known call sites.
 
 ## Build
 

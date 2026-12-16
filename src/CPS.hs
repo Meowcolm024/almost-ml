@@ -1,16 +1,17 @@
 module CPS where
 
-import Control.Monad (forM_)
+import Control.Monad (forM_, replicateM)
 import Control.Monad.State.Strict
 import Core
 import Data.IntMap.Strict qualified as M
 import Data.IntSet qualified as S
+import Data.List (transpose)
 import Syntax
 
-data Options = Options {simplify :: Bool, inline :: Bool, borrow :: Bool, reuse :: Bool} deriving (Show)
+data Options = Options {simplify :: Bool, inline :: Bool, borrow :: Bool, reuse :: Bool, analyzeArity :: Bool} deriving (Show)
 
 defaults :: Options
-defaults = Options True True True True
+defaults = Options True True True True True
 
 data Action = Lit Lit | Build Int | Field Int | Builtin Name | Close Id | Direct Id | Enter | Rebuild Id Int deriving (Show, Eq)
 
@@ -56,6 +57,7 @@ free (Core _ t) = case t of
   Rec fs b -> S.unions (free b : map (free . snd) fs) S.\\ S.fromList (map fst fs)
   Case e bs -> free e <> S.unions [free b S.\\ bound p | (p, b) <- bs]
   where
+    bound (WholePayload _ _ i) = S.singleton i
     bound (Capture i) = S.singleton i
     bound (Node _ ps) = S.unions (map bound ps)
     bound _ = S.empty
@@ -74,20 +76,34 @@ live = \case
   Reset i _ b -> S.insert i (live b)
 
 -- Only coalesce arguments when the intervening match cannot fail.
-splitLam :: Core -> ([Id], Core)
-splitLam (Core _ (Lam i (Core _ (Case (Core _ (Ref j)) [(p, b)])))) | i == j, Just x <- arg p = let (xs, c) = splitLam b in (x : xs, c)
-  where
-    arg (Capture x) = Just x; arg Any = Just i; arg _ = Nothing
-splitLam (Core _ (Lam i b)) = ([i], b)
-splitLam b = ([], b)
+splitLam :: Options -> Core -> ([Id], Core)
+splitLam opts (Core _ (Lam i (Core _ (Case x@(Core _ (Ref j)) [(p, b)]))))
+  | i == j,
+    null (tests p) =
+      let (xs, c) = splitLam opts b
+          match rest = Core (typeOf rest) (Case x [(p, rest)])
+       in case p of
+            Capture v -> (v : xs, c)
+            Any -> (i : xs, c)
+            _
+              | analyzeArity opts -> (i : xs, match c)
+              | otherwise -> ([i], match b)
+splitLam _ (Core _ (Lam i b)) = ([i], b)
+splitLam _ b = ([], b)
 
 tests :: Pattern -> Guard
+tests (WholePayload k _ _) = [([], Tag k)]
 tests (Is l) = [([], Equals l)]
 tests (Node k ps) = [([], Tag k) | k /= 0] ++ [(i : path, t) | (i, p) <- zip [0 ..] ps, (path, t) <- tests p]
 tests _ = []
 
 project :: Scope -> Id -> Pattern -> (Scope -> BuildM Code) -> BuildM Code
 project env x (Capture i) k = k (M.insert i (LocalVar x) env)
+project env x (WholePayload _ width i) k = fields 0 []
+  where
+    fields j acc
+      | j == width = emit (Build 0) (reverse acc) (\v -> k (M.insert i (LocalVar v) env))
+      | otherwise = emit (Field j) [x] (\v -> fields (j + 1) (v : acc))
 project env x (Node _ ps) k = foldr step k (zip [0 ..] ps) env
   where
     step (_, Any) next s = next s
@@ -126,8 +142,13 @@ reachable fs = [fun | fun@(Function f _ _) <- fs, S.member f used]
     refs _ = []
 
 lower :: Options -> Core -> Program
-lower opts root = let (body, (_, fs)) = runState (compile M.empty root (pure . Return)) (-1, []) in reachable (Function 0 [] (opt body) : fs)
+lower opts root = evalState build (-1, [])
   where
+    build = do
+      body <- compile M.empty root (pure . Return)
+      fs <- gets snd
+      let program = reachable (Function 0 [] (opt body) : fs)
+      if analyzeArity opts then specialize program else pure program
     opt = if simplify opts then optimize else id
     compile :: Scope -> Core -> K -> BuildM Code
     compile env c@(Core _ term) k = case term of
@@ -149,7 +170,7 @@ lower opts root = let (body, (_, fs)) = runState (compile M.empty root (pure . R
             go (Core (typeOf b) (Apply v arg)) k
       Rec fs b -> do
         let caps = captures (S.unions (map (free . snd) fs) S.\\ S.fromList (map fst fs))
-            scope = M.union (M.fromList [(f, Known f caps (length (fst (splitLam v)))) | (f, v) <- fs]) env
+            scope = M.union (M.fromList [(f, Known f caps (length (fst (splitLam opts v)))) | (f, v) <- fs]) env
         forM_ fs (define scope caps)
         compile scope b k
       Apply (Core _ (Lam i b)) a | inline opts -> go a (\v -> compile (M.insert i (LocalVar v) env) b k)
@@ -180,7 +201,7 @@ lower opts root = let (body, (_, fs)) = runState (compile M.empty root (pure . R
         args (a : as) next = go a (\x -> args as (next . (x :)))
         captures ids = S.toList (S.fromList (concatMap (inputs . place env) (S.toList ids)))
         define scope caps (f, v) = do
-          let (params, b) = splitLam v
+          let (params, b) = splitLam opts v
           body <- compile scope b (pure . Return)
           modify (\(i, fs) -> (i, Function f (caps ++ params) (opt body) : fs))
         spine (Core _ (Apply f a)) es = spine f (a : es)
@@ -232,3 +253,80 @@ optimize = go M.empty M.empty
               saved = S.delete n (live cont)
            in Join n (rewrite n (\x -> Jump n x saved) (walk a)) cont
         walk b = b
+
+-- A lifted function takes captures first, then its source arguments.
+-- Analyze the actual lifted arity, never the number of arrows in a type:
+-- returning a function can run effects or fail a pattern match.
+type Closures = M.IntMap (Id, [Id])
+
+type Expansion = (Id, [Id])
+
+type Plans = M.IntMap [Maybe Expansion]
+
+specialize :: Program -> BuildM Program
+specialize fs = do
+  let arities = M.fromList [(f, length ps) | Function f ps _ <- fs]
+      local = map (rewriteCalls arities M.empty) fs
+      -- Only change a signature when every caller is visible. Self calls
+      -- forwarding the same parameter preserve any incoming closure shape.
+      sites = concatMap callSites local
+      escaped = S.fromList [f | (Close f, _) <- sites]
+      incoming = M.fromListWith (++) [(f, [args]) | (Direct f, args) <- sites]
+      plan (Function f ps body) = do
+        let calls = M.findWithDefault [] f incoming
+            applied = S.fromList [x | (_, Enter, [x, _]) <- bindings body]
+            choose p column
+              | S.member p applied,
+                Just (target, n) : rest <- [shape | (caller, x, shape) <- column, caller /= f || x /= p],
+                all (== Just (target, n)) rest = do
+                  slots <- replicateM n unique
+                  pure (Just (target, slots))
+              | otherwise = pure Nothing
+        expansions <- mapM (uncurry choose) (zip ps (transpose calls))
+        pure (f, expansions)
+  plans <- mapM plan [fun | fun@(Function f _ _) <- local, S.notMember f escaped]
+  pure (reachable (map (rewriteCalls arities (M.fromList plans)) local))
+  where
+    callSites (Function f _ b) =
+      let ops = bindings b
+          known = M.fromList [(i, (g, length xs)) | (i, Close g, xs) <- ops]
+       in [(a, [(f, x, M.lookup x known) | x <- xs]) | (_, a, xs) <- ops]
+    bindings (Let i a xs b) = (i, a, xs) : bindings b
+    bindings (Branch _ _ a b) = bindings a ++ bindings b
+    bindings (Join _ a b) = bindings a ++ bindings b
+    bindings _ = []
+
+rewriteCalls :: M.IntMap Int -> Plans -> Function -> Function
+rewriteCalls arities plans (Function f ps body) =
+  let params = zip ps (layout f)
+      slots = concat [maybe [p] snd expansion | (p, expansion) <- params]
+      -- Reconstruct only if the parameter also escapes as a value.
+      entry = foldr (\(p, (g, xs)) -> Let p (Close g) xs) body [(p, e) | (p, Just e) <- params]
+   in Function f slots (go M.empty M.empty entry)
+  where
+    layout g = M.findWithDefault [] g plans ++ repeat Nothing
+    specializeOp :: Closures -> Action -> [Id] -> (Action, [Id])
+    specializeOp known Enter [v, x]
+      | Just (g, caps) <- M.lookup v known,
+        Just arity <- M.lookup g arities =
+          let args = caps ++ [x]
+           in (if length args == arity then Direct g else Close g, args)
+    specializeOp known (Direct g) xs =
+      let expand x Nothing = [x]
+          expand x (Just _) = maybe [x] snd (M.lookup x known)
+       in (Direct g, concat (zipWith expand xs (layout g)))
+    specializeOp _ a xs = (a, xs)
+    go known labels (Let i a xs b) =
+      let (op, args) = specializeOp known a xs
+          next = case op of Close g -> M.insert i (g, args) known; _ -> known
+          rest = go next labels b
+       in case op of
+            Close _ | S.notMember i (live rest) -> rest
+            _ -> Let i op args rest
+    go known labels (Branch x gs a b) = Branch x gs (go known labels a) (go known labels b)
+    go known labels (Join j a b) =
+      let cont = go known labels b
+          saved = S.delete j (live cont)
+       in Join j (go known (M.insert j saved labels) a) cont
+    go _ labels (Jump j x saved) = Jump j x (M.findWithDefault saved j labels)
+    go _ _ c = c

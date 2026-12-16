@@ -230,8 +230,7 @@ static V arguments(void) {
   V result = num(1);
   for (int i = argc_ml - 1; i > 0; i--) {
     V str = text(argv_ml[i], strlen(argv_ml[i]));
-    V pair = make(NULL, 0, 0, 2, (V[]){str, result});
-    result = make(NULL, 2, 0, 1, &pair);
+    result = make(NULL, 2, 0, 2, (V[]){str, result});
   }
   return result;
 }

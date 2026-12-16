@@ -21,6 +21,7 @@ passes :: O.Parser Options
 passes =
   choose
     <$> O.option (O.eitherReader level) (O.short 'O' <> O.metavar "0|1" <> O.value True <> O.help "Use -O0 to disable all optional ML optimizations")
+    <*> enabled "arity" "specialization of known applications"
     <*> enabled "inline" "lambda inlining"
     <*> enabled "simplify" "CPS simplification"
     <*> enabled "borrow" "borrow inference"
@@ -30,7 +31,7 @@ passes =
     level "1" = Right True
     level _ = Left "expected -O0 or -O1"
     enabled n desc = O.flag True False (O.long ("no-" ++ n) <> O.help ("Disable " ++ desc))
-    choose on a b c d = Options (on && b) (on && a) (on && c) (on && d)
+    choose on arity inlining simplification borrowing recycling = Options (on && simplification) (on && inlining) (on && borrowing) (on && recycling) (on && arity)
 
 commands :: O.Parser (FilePath, Command)
 commands =

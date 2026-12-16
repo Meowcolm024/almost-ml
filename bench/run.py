@@ -8,7 +8,7 @@ import tempfile
 from time import perf_counter_ns
 
 CONFIGS = {"rc": ["--no-borrow", "--no-reuse"], "borrow": ["--no-reuse"],
-           "reuse": []}
+           "reuse": [], "no-arity": ["--no-arity"]}
 ROUNDS = 7
 
 

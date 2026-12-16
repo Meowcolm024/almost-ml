@@ -18,41 +18,45 @@ of memory management.
 Apple Silicon, macOS arm64, Clang 21.1.8 with -O2, OCaml 5.5.2 with
 ocamlopt -O3, Lean 4.32.1 with leanc -O3. Median wall time in milliseconds.
 RC disables borrowing and reuse. Borrow enables inference only. Reuse
-enables both. All three keep the same functional optimizations.
+enables both and is the default. No arity adds `--no-arity` to the default
+settings. All four use the flat constructor layout.
 
-| Workload | RC | Borrow | Reuse | OCaml | Lean 4 | Output |
-|---|---:|---:|---:|---:|---:|---:|
-| Fibonacci 32 | 12.85 | 14.03 | 13.74 | 8.15 | 8.61 | 2178309 |
-| Lists | 24.70 | 29.33 | 15.20 | 13.51 | 14.73 | 31251875000 |
-| Trees | 16.59 | 18.22 | 12.24 | 10.14 | 6.87 | 8590000128 |
-| Shared updates | 35.06 | 33.74 | 35.61 | 3.81 | 9.96 | 250001000000 |
+| Workload | RC | Borrow | Reuse | No arity | OCaml | Lean 4 | Output |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Fibonacci 32 | 12.91 | 14.02 | 13.98 | 13.88 | 7.55 | 8.53 | 2178309 |
+| Lists | 15.01 | 14.84 | 8.58 | 9.09 | 12.70 | 14.16 | 31251875000 |
+| Trees | 11.19 | 12.18 | 8.65 | 8.75 | 9.69 | 6.66 | 8590000128 |
+| Shared updates | 11.98 | 12.34 | 13.40 | 28.26 | 3.87 | 10.07 | 250001000000 |
 
 ### Almost ML managed heap
 
 Allocations equaled frees in every run. Peak bytes count live managed
-objects including headers. A cons cell and its pair payload each count as
-one allocation or reuse.
+objects including headers. Each cons or binary fork occupies one object.
 
 | Workload | Mode | Allocations | Retains | Releases | Reused | Missed | Peak bytes |
 |---|---|---:|---:|---:|---:|---:|---:|
 | Fibonacci | All | 3 | 0 | 3 | 0 | 0 | 139 |
-| Lists | RC | 1,500,007 | 1,999,997 | 3,500,004 | 0 | 0 | 26,000,048 |
-| Lists | Borrow | 1,500,007 | 1,999,997 | 3,500,004 | 0 | 0 | 52,000,048 |
-| Lists | Reuse | 500,007 | 1,999,997 | 2,500,004 | 1,000,000 | 0 | 26,000,048 |
-| Trees | RC | 786,431 | 786,426 | 1,572,857 | 0 | 0 | 19,922,840 |
-| Trees | Borrow | 786,431 | 786,426 | 1,572,857 | 0 | 0 | 39,845,680 |
-| Trees | Reuse | 393,217 | 786,426 | 1,179,643 | 393,214 | 0 | 19,922,840 |
-| Shared | RC | 2,020,003 | 3,000,000 | 5,020,003 | 0 | 0 | 1,040,144 |
-| Shared | Borrow | 2,020,003 | 2,000,000 | 4,020,003 | 0 | 0 | 1,040,256 |
-| Shared | Reuse | 2,020,003 | 2,500,000 | 4,520,003 | 0 | 1,000,000 | 1,040,144 |
+| Lists | RC | 750,003 | 749,997 | 1,500,000 | 0 | 0 | 14,000,000 |
+| Lists | Borrow | 750,003 | 749,997 | 1,500,000 | 0 | 0 | 28,000,000 |
+| Lists | Reuse | 250,003 | 749,997 | 1,000,000 | 500,000 | 0 | 14,000,000 |
+| Lists | No arity | 250,007 | 1,249,997 | 1,500,004 | 500,000 | 0 | 14,000,048 |
+| Trees | RC | 524,289 | 524,284 | 1,048,573 | 0 | 0 | 13,631,432 |
+| Trees | Borrow | 524,289 | 524,284 | 1,048,573 | 0 | 0 | 27,262,864 |
+| Trees | Reuse or no arity | 262,146 | 524,284 | 786,430 | 262,143 | 0 | 13,631,432 |
+| Shared | RC | 510,003 | 1,500,000 | 2,010,003 | 0 | 0 | 560,056 |
+| Shared | Borrow | 510,003 | 500,000 | 1,010,003 | 0 | 0 | 560,112 |
+| Shared | Reuse | 510,003 | 1,000,000 | 1,510,003 | 0 | 500,000 | 560,056 |
+| Shared | No arity | 1,510,003 | 1,000,000 | 2,510,003 | 0 | 500,000 | 560,096 |
 
 The list program builds 250,000 elements, runs two higher-order reverse
-maps with partially applied additions, and sums the result. Reuse removed
-two thirds of allocations. The tree program builds a full binary tree of
-depth 17, increments every leaf, and sums the result. Reuse nearly halved
-allocations. Borrowing alone kept the inputs alive longer in both cases.
+maps with partially applied additions, and sums the result. Passing the
+captured addend directly removed 500,000 retains. The depth-17 tree program
+builds, increments and sums a full binary tree. Storing both children
+directly reduced default allocations from 393,217 in the previous version
+to 262,146. Disabling arity specialization had no effect on tree allocations.
 
 The persistent workload updates the head of a 10,000-element list 500,000
 times, sharing the tail and using a partial application to combine old and
-new heads. The old head is still needed when the update occurs. All reuse
-attempts missed, and the closure-heavy loop was the largest performance gap.
+new heads. The old head remains live during each update, so every reuse
+attempt misses. Arity analysis eliminated two closure allocations per
+iteration, cutting median time from 28.26 to 13.40 ms in this run.

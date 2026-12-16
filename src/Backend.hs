@@ -61,6 +61,7 @@ action a xs = case a of
   Rebuild x k -> make ("token_" ++ ident x) k 0
   Close f -> make "NULL" (-1) f
   Builtin n -> primitive n vs
+  Direct f | null xs -> "run(&(Frame){.fn=" ++ show f ++ "},false)"
   Direct f -> "run(&(Frame){" ++ show f ++ ",{" ++ args ++ "}},false)"
   Enter -> "apply(" ++ args ++ ")"
   where

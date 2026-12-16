@@ -18,6 +18,7 @@ matches :: Values -> Pattern -> Value -> Maybe Values
 matches env Any _ = Just env
 matches env (Capture i) v = Just (M.insert i v env)
 matches env (Is l) (Scalar v) | l == v = Just env
+matches env (WholePayload k _ i) (Object j vs) | k == j = Just (M.insert i (Object 0 vs) env)
 matches env (Node k ps) (Object j vs) | k == j = foldl step (Just env) (zip ps vs)
   where
     step m (p, v) = m >>= \s -> matches s p v
@@ -69,7 +70,7 @@ primitive args n vs = case (n, vs) of
     loop [] >>= string . T.pack . reverse
   ("readFile", [Scalar (Str f)]) -> BS.readFile (T.unpack (E.decodeUtf8 (encode f))) >>= string . E.decodeLatin1
   ("writeFile", [Object _ [Scalar (Str f), Scalar (Str s)]]) -> BS.writeFile (T.unpack (E.decodeUtf8 (encode f))) (encode s) >> unit
-  ("CommandLine.arguments", _) -> pure (foldr (\a b -> Object 2 [Object 0 [Scalar (Str (E.decodeLatin1 (E.encodeUtf8 (T.pack a)))), b]]) (Object 1 []) args)
+  ("CommandLine.arguments", _) -> pure (foldr (\a b -> Object 2 [Scalar (Str (E.decodeLatin1 (E.encodeUtf8 (T.pack a)))), b]) (Object 1 []) args)
   (_, [Scalar (I a), Scalar (I b)]) -> case n of
     "+" -> number (a + b)
     "-" -> number (a - b)
