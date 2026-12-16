@@ -18,10 +18,20 @@
       let
         pkgs = import nixpkgs { inherit system; };
         hPkgs = pkgs.haskellPackages;
-        project = hPkgs.callCabal2nix "project" ./. { };
+        project = pkgs.haskell.lib.overrideCabal (hPkgs.callCabal2nix "almost-ml" ./. { }) (old: {
+          libraryToolDepends = (old.libraryToolDepends or [ ]) ++ [
+            pkgs.makeWrapper
+            pkgs.stdenv.cc
+          ];
+          postInstall = (old.postInstall or "") + ''
+            wrapProgram "$out/bin/alml" --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.stdenv.cc ]}
+          '';
+        });
       in
       {
+        packages.default = project;
         packages.project = project;
+        checks.compiler = project;
 
         apps.default = {
           type = "app";
@@ -32,6 +42,7 @@
           packages = _: [ project ];
 
           nativeBuildInputs = [
+            pkgs.stdenv.cc
             pkgs.cabal-install
             pkgs.hpack
             hPkgs.haskell-language-server
@@ -50,7 +61,7 @@
     // {
       templates.default = {
         path = ./.;
-        description = "Minimal Haskell + Hpack + Nix project";
+        description = "Almost ML compiler";
       };
     };
 }

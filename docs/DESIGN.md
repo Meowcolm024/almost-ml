@@ -1,3 +1,113 @@
+# Implementation notes
+
+The [original project brief](#an-optimizing-reference-counted-sml-compiler)
+follows these notes. The brief describes the target. This section describes
+what runs today.
+
+## Language and checking
+
+`Syntax` uses Megaparsec over Text, including nested comments and a precedence
+table. It lowers list literals, short-circuit operators, function clauses,
+sequencing and conditionals into a smaller syntax. `Core` resolves lexical
+names and checks types in one traversal. Unification uses an occurs check and
+substitutions. Functions in one recursive group start with monomorphic
+assumptions and are generalized together afterwards. Datatypes get fresh
+nominal identities. All type constructors in a group are available before
+checking their payloads. Type aliases expand by simultaneous substitution.
+Every core expression carries a type, with the final substitution applied.
+The IO interpreter evaluates that tree left to right with lexical closures
+and ordered pattern matching. It uses Haskell's own memory management.
+
+This is an SML subset. Constructors in patterns start with uppercase letters
+except for built-in lists. Use parentheses around constructor patterns in
+function parameters. Use concrete types in annotations. Dotted library names
+are ordinary identifiers. There are no modules, records, references,
+exceptions, numeric overloading or polymorphic equality. Comparisons take
+integers. Signed integers wrap at 63 bits, division rounds down, negative
+output uses `~`. Strings are byte sequences, source string literals are
+encoded as UTF-8, and character codes are 0 through 255. Escapes follow
+Megaparsec's character lexer. IO uses byte streams and UTF-8 paths.
+`readLine ()` includes the newline if present and returns the empty string
+at EOF. Effects need no value restriction because the language has no mutable
+cells. Discarded expressions may have any type. Match coverage is unchecked.
+Failed matches, invalid primitive arguments and IO failures terminate the
+program. Diagnostics and exit details can differ between backends. The
+interpreter is a small-input oracle and has no native stack or space guarantee.
+
+## Control flow and representations
+
+`CPS` fuses pattern compilation, conversion to second-class continuations,
+arity analysis and closure lifting. A `Let` names one operation with variable
+operands. A `Branch` tests a scrutinee with ordered, short-circuit field paths.
+Only successful alternatives project bindings. `Join` binds a local continuation
+with one parameter. `Jump` records the argument and the other live values
+needed at the destination. The backend uses C labels and gotos. Return
+continuations use the C return convention.
+
+Curried functions combine consecutive irrefutable arguments. A known
+saturated call passes captures followed by arguments directly. Lifted
+recursive groups share a list of free variables, and references to group
+members reconstruct closures only when used as values. No closure contains
+a reference to itself. Unknown calls supply one argument at a time.
+Inlining reduces immediate lambda applications after evaluating their
+argument. A local nonrecursive function called at every exit with one
+argument can become a join. Simplification tracks known constructors,
+literals and projections, simplifies identity continuations and drops
+unused pure bindings. Calls and primitives are retained even when their
+results are unused. Unreachable lifted functions are removed.
+
+## Ownership and the C ABI
+
+`Ownership` turns final calls into tail transfers and looks for a constructor
+allocation in the same straight-line block after a final projection. Reset
+consumes the parent and produces a token for that construction only.
+At run time, a uniquely owned object of the right field count releases its
+children and supplies storage. Otherwise reset drops the reference and
+supplies a null token. The following construction consumes either token.
+
+The mode table starts with borrowed parameters and monotonically marks
+those consumed by returns, jumps, stores, resets or calls until stable.
+True denotes ownership. Unknown calls and trampoline transfers take owned
+arguments. Projections borrow their source and return a retained field.
+A backward live-set analysis moves the last reference, retains duplicates
+and releases unused values on each branch. If a call borrows and consumes
+the same variable, the compiler preserves the borrowed reference throughout
+the call. The verifier symbolically counts owned references, checks reads
+and transfers, matches reset tokens to field counts and checks join and
+return balances. It assumes well-typed field paths and trusted primitive
+signatures. A fatal abort terminates the process without unwinding.
+
+`Backend` combines the lowered functions with `runtime/runtime.c`.
+A value is a 64-bit uintptr_t. Odd words hold immediates, including
+nullary constructor tags. Aligned pointers identify objects with a count,
+field count, allocation size, tag, function ID and work-list link. Tuple
+tag 0 and list tags 1 and 2 are reserved. A cons has a separate pair
+payload. Closures use tag -1 and strings use -2. Strings have a byte
+length, trailing NUL and no managed children. The release work list
+uses dead objects themselves, so destroying deep lists is iterative.
+
+A frame holds the target ID and slots for the largest lifted arity.
+Functions return one owned value or zero to bounce through the dispatcher.
+Indirect calls and tail calls enter with all slots owned. The dispatcher
+keeps borrowed slots alive and releases those references after each such
+step. A known non-tail call passes borrowed slots directly from its caller.
+Only non-tail calls require a fresh native frame. Allocation counters cover
+managed objects including headers, excluding allocator overhead, IO buffers,
+native stack frames and compiler data. Profiling is optional.
+
+## Scope and tradeoffs
+
+There is no separate general-purpose inliner or global reuse search.
+Borrowing can extend object lifetimes. A shared parent can make all reuse
+checks fail. Reference-counted projections and separate tuple payloads
+add overhead. Deep non-tail recursion, including the source-level map, can
+exhaust the native stack. Prefer tail-recursive folds for large inputs.
+The C runtime assumes a conventional 64-bit pointer ABI. Validation so far
+is on Apple Silicon. See [tests](../test/Spec.hs) and
+[measured results](../bench/README.md).
+
+---
+
 # An Optimizing Reference-Counted SML Compiler
 
 Implement a complete, small optimizing compiler for a subset of Standard ML in Haskell, using continuation-passing style (CPS), reference counting, ownership inference and destructive constructor reuse.

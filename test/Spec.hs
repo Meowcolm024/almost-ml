@@ -1,2 +1,101 @@
+module Main where
+
+import CPS
+import Control.Exception (bracket, finally)
+import Control.Monad (forM_, unless, when)
+import Core
+import Data.Either (isLeft)
+import Data.IntMap.Strict qualified as M
+import Data.List (isInfixOf)
+import Data.Maybe (fromMaybe)
+import Data.Text qualified as T
+import Data.Text.IO qualified as T
+import GHC.IO.Handle (hDuplicate, hDuplicateTo)
+import Interpreter
+import Lib
+import Ownership
+import Syntax
+import System.Directory
+import System.Environment (lookupEnv)
+import System.Exit (ExitCode (..))
+import System.IO
+import System.Process
+
+assert :: Bool -> String -> IO ()
+assert ok why = unless ok (fail why)
+
+temporary :: (FilePath -> IO a) -> IO a
+temporary use = do
+  tmp <- getTemporaryDirectory
+  let create = do (path, h) <- openTempFile tmp "alml-test"; hClose h; pure path
+  bracket create removeFile use
+
+capture :: IO () -> IO String
+capture io = temporary $ \path -> do
+  bracket (hDuplicate stdout) hClose $ \original ->
+    withFile path WriteMode $ \h -> do
+      hDuplicateTo h stdout
+      io `finally` hDuplicateTo original stdout
+  T.unpack <$> T.readFile path
+
+examples :: [(T.Text, String)]
+examples =
+  [ ("val id2 = fn x => x val (n,b) = (id2 (1+2*3),id2 true) val _ = if b then printInt n else printInt 0", "7"),
+    ("fun even n = if n=0 then true else odd (n-1) and odd n = if n=0 then false else even (n-1) val _ = if even 12 then print \"yes\" else print \"no\"", "yes"),
+    ("datatype 'a tree = Leaf of 'a | Node of 'a forest and 'a forest = Empty | More of 'a tree * 'a forest type item = int tree val a : item = Node (More (Leaf 9, Empty)) val _ = case a of Node (More (Leaf n, Empty)) => printInt n | _ => printInt 0", "9"),
+    ("fun add x y = x+y val f = add 3 fun go g = let val h = fn x => f (g x) in h 5 end val _ = printInt (go (add 2))", "10"),
+    ("fun say n = (printInt n; n) val pair = (say 1,say 2) val _ = if false andalso say 9=9 then print \"bad\" else printInt (fst pair)", "121"),
+    ("fun change xs = case xs of [] => [] | x::ys => (x+1)::ys val xs = [1,2] val ys = change xs val _ = printInt (hd xs + hd (change ys))", "4"),
+    ("fun first (x,_) = x fun twice x = (x,x) val pair = twice \"ok\" val _ = print (first pair ^ snd pair)", "okok"),
+    ("fun f xs = case xs of [] => 0 | a::bs => a + f bs val _ = printInt (f (map (fn x => x*x) [1,2,3]))", "14"),
+    ("fun pick x = if x then SOME 1 else NONE val r = case pick true of SOME x => (if x=1 then x else 0) | NONE => 9 val _ = printInt (r+1)", "2"),
+    ("val _ = (print (str (String.sub (\"abc\",1))); printInt (~7 div 3); printInt (~7 mod 3); print (hd (CommandLine.arguments ())))", "b~32arg"),
+    ("fun choose a b x = let val r = if a then (if b then x else \"other\") else \"no\" in print (r ^ x) end val _ = choose true true \"ok\"", "okok"),
+    ("fun withK (n:int) = let fun k x = printInt (x+n) in if n<2 then k 1 else k 2 end val _ = withK 4", "6"),
+    ("val get = fn SOME x => x | NONE => 0 val _ = printInt (get (SOME 12))", "12"),
+    ("fun loop 0 = 1 | loop n = n * loop (n-1) val _ = printInt (loop 5)", "120")
+  ]
+
+runNative :: Options -> Core -> IO (String, String)
+runNative opts c = temporary $ \src -> temporary $ \out -> do
+  native opts True c >>= either fail (T.writeFile src)
+  cc <- fromMaybe "cc" <$> lookupEnv "CC"
+  sanitize <- lookupEnv "ALML_SANITIZE"
+  callProcess cc (["-x", "c", "-std=c11", src, "-o", out] ++ ["-fsanitize=address,undefined" | sanitize == Just "1"])
+  (status, result, stats) <- readProcessWithExitCode out ["arg"] ""
+  assert (status == ExitSuccess) (show status ++ stats)
+  pure (result, stats)
+
 main :: IO ()
-main = putStrLn "Spec"
+main = do
+  let parse = parseProgram "test"
+      baseline = Options False False False False
+      checked s = frontend "test" s >>= either fail pure
+  case parse "(* (* nested *) *) 2+3*4" of
+    Right (Local [] (Prim "+" [_, Prim "*" _])) -> pure ()
+    bad -> fail (show bad)
+  forM_ ["val = 3", "if true then 1", "(*", "fn => 1", "let val x=1 in x"] $ \s -> assert (isLeft (parse s)) (show s)
+  forM_ ["fn x => x x", "1 + true", "fn f => (f 1,f false)", "val (x,x)=(1,2)", "if 0 then 1 else 2", "val a = missing", "fn x => let val g = x in (g true,g 1) end", "datatype t = A of int val x = A false"] $ \s -> do
+    parsed <- either fail pure (parse s)
+    assert (isLeft (check parsed)) ("expected type error " ++ show s)
+  let invalid b = assert (isLeft (verify (M.singleton 0 [True]) (Function 0 [1] b))) "verifier accepted invalid program"
+  invalid (Dec 1 (Return 1))
+  invalid (Reset 1 1 (Let 2 (Lit U) [] (Return 2)))
+  invalid (Let 2 (Rebuild 1 0) [1] (Return 2))
+  forM_ examples $ \(s, expected) -> do
+    c <- checked s
+    result <- capture (interpret ["arg"] c)
+    assert (result == expected) (show (s, result))
+    forM_ [baseline, defaults] $ \opts -> do
+      (out, stats) <- runNative opts c
+      assert (out == result) (show (s, out, stats))
+      whenReuse s opts stats
+  deep <- checked "fun build n xs = if n=0 then xs else build (n-1) (n::xs) val xs=build 200000 [] val _=printInt (hd xs)"
+  forM_ [baseline, defaults] $ \opts -> do
+    (out, _) <- runNative opts deep
+    assert (out == "1") "deep list"
+  putStrLn ("Passed frontend, verifier, " ++ show (length examples) ++ " differential examples and deep list checks")
+  where
+    whenReuse s opts stats =
+      when (reuse opts && "fun change" `T.isPrefixOf` s) $
+        assert (not ("reuse=0 " `isInfixOf` stats || "missed=0 " `isInfixOf` stats)) stats

@@ -1,1 +1,55 @@
-# almost-ml
+# Almost ML
+
+Almost ML is a small Standard ML subset compiler written in Haskell.
+It infers types, interprets programs, and compiles them to native executables
+through C11. Its runtime uses reference counting and can reuse uniquely
+owned data structures.
+
+## Build
+
+On a 64-bit host with Nix flakes enabled, run `nix build` for the packaged
+compiler. For development, use the pinned shell.
+
+```sh
+nix develop
+cabal build
+```
+
+The shell runs Hpack on entry. Without Nix, install GHC with GHC2021 support,
+Cabal, Hpack, and Clang or GCC. Run `hpack` before building and whenever
+`package.yaml` changes.
+
+## Test
+
+```sh
+cabal test --test-show-details=direct
+nix flake check
+```
+
+The suite checks parsing, typing, ownership, interpreter and native output,
+tail calls, and deep deallocation. For sanitizer checks on macOS, run
+`CC=/usr/bin/clang ALML_SANITIZE=1 cabal test --test-show-details=direct`.
+
+## Use
+
+```sh
+cabal exec alml -- check bench/fib.sml
+cabal exec alml -- interpret bench/fib.sml
+cabal exec alml -- emit-c bench/fib.sml -o fib.c
+cabal exec alml -- compile bench/fib.sml --stats -o fib
+./fib
+```
+
+The example prints `2178309`. Memory statistics go to stderr. Set `CC` to
+choose a C compiler. Use `cabal exec alml -- --help` for all commands and
+`cabal exec alml -- compile --help` for optimization switches.
+
+See the [source library](runtime/basis.sml), [language and compiler design](docs/DESIGN.md),
+and [OCaml and Lean 4 benchmarks](bench/README.md).
+
+## References
+
+- Luis Damas and Robin Milner. [Principal type-schemes for functional programs](https://doi.org/10.1145/582153.582176). POPL 1982.
+- Andrew W. Appel. [Compiling with Continuations](https://doi.org/10.1017/CBO9780511609619). Cambridge University Press.
+- Sebastian Ullrich and Leonardo de Moura. [Counting Immutable Beans: Reference Counting Optimized for Purely Functional Programming](https://arxiv.org/abs/1908.05647). IFL 2019.
+- Alex Reinking, Ningning Xie, Leonardo de Moura, and Daan Leijen. [Perceus: Garbage Free Reference Counting with Reuse](https://doi.org/10.1145/3453483.3454032). PLDI 2021.
