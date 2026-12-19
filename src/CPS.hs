@@ -1,6 +1,6 @@
 module CPS where
 
-import Control.Monad (forM_, replicateM)
+import Control.Monad (forM_, replicateM, zipWithM_)
 import Control.Monad.State.Strict
 import Core
 import Data.IntMap.Strict qualified as M
@@ -8,10 +8,10 @@ import Data.IntSet qualified as S
 import Data.List (transpose)
 import Syntax
 
-data Options = Options {simplify :: Bool, inline :: Bool, borrow :: Bool, reuse :: Bool, analyzeArity :: Bool} deriving (Show)
+data Options = Options {simplify :: Bool, inline :: Bool, borrow :: Bool, reuse :: Bool, analyzeArity :: Bool, directCalls :: Bool, elideRC :: Bool} deriving (Show)
 
 defaults :: Options
-defaults = Options True True True True True
+defaults = Options True True True True True True True
 
 data Action = Lit Lit | Build Int | Field Int | Builtin Name | Close Id | Direct Id | Enter | Rebuild Id Int deriving (Show, Eq)
 
@@ -25,7 +25,17 @@ data Function = Function Id [Id] Code deriving (Show)
 
 type Program = [Function]
 
-type BuildM = State (Int, Program)
+data BuildState = BuildState {nextId :: Id, functions :: Program, immediates :: S.IntSet}
+
+type BuildM = State BuildState
+
+-- IDs survive lifting, including when a value becomes a capture. Unknown
+-- types (in particular polymorphic parameters) keep the generic RC path.
+recordType :: Type -> Id -> BuildM ()
+recordType (TC n []) x
+  | n `elem` ["int", "bool", "char", "unit"] =
+      modify (\s -> s {immediates = S.insert x (immediates s)})
+recordType _ _ = pure ()
 
 data Place = LocalVar Id | Known Id [Id] Int
 
@@ -34,7 +44,7 @@ type Scope = M.IntMap Place
 type K = Id -> BuildM Code
 
 unique :: BuildM Id
-unique = do (i, fs) <- get; put (i - 1, fs); pure i
+unique = do i <- gets nextId; modify (\s -> s {nextId = i - 1}); pure i
 
 emit :: Action -> [Id] -> K -> BuildM Code
 emit a xs k = do i <- unique; Let i a xs <$> k i
@@ -142,16 +152,21 @@ reachable fs = [fun | fun@(Function f _ _) <- fs, S.member f used]
     refs _ = []
 
 lower :: Options -> Core -> Program
-lower opts root = evalState build (-1, [])
+lower opts = snd . lowerWithImmediates opts
+
+lowerWithImmediates :: Options -> Core -> (S.IntSet, Program)
+lowerWithImmediates opts root =
+  let (program, st) = runState build (BuildState (-1) [] S.empty)
+   in (if elideRC opts then immediates st else S.empty, program)
   where
     build = do
       body <- compile M.empty root (pure . Return)
-      fs <- gets snd
+      fs <- gets functions
       let program = reachable (Function 0 [] (opt body) : fs)
       if analyzeArity opts then specialize program else pure program
     opt = if simplify opts then optimize else id
     compile :: Scope -> Core -> K -> BuildM Code
-    compile env c@(Core _ term) k = case term of
+    compile env c@(Core resultType term) nextCode = case term of
       Ref i -> case place env i of
         LocalVar x -> k x
         Known f caps _ -> emit (Close f) caps k
@@ -196,14 +211,18 @@ lower opts root = evalState build (-1, [])
                 body <- select (\x -> pure (Jump j x saved))
                 pure (Join j body cont)
       where
+        k x = recordType resultType x >> nextCode x
         go = compile env
         args [] next = next []
         args (a : as) next = go a (\x -> args as (next . (x :)))
         captures ids = S.toList (S.fromList (concatMap (inputs . place env) (S.toList ids)))
         define scope caps (f, v) = do
           let (params, b) = splitLam opts v
+              domains (TC "->" [a, r]) = a : domains r
+              domains _ = []
+          zipWithM_ recordType (domains (typeOf v)) params
           body <- compile scope b (pure . Return)
-          modify (\(i, fs) -> (i, Function f (caps ++ params) (opt body) : fs))
+          modify (\s -> s {functions = Function f (caps ++ params) (opt body) : functions s})
         spine (Core _ (Apply f a)) es = spine f (a : es)
         spine (Core _ (Ref i)) es = (i, es)
         spine _ _ = (0, [])

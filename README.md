@@ -34,10 +34,10 @@ tail calls, and deep deallocation. For sanitizer checks on macOS, run
 ## Use
 
 ```sh
-cabal exec alml -- check bench/fib.sml
-cabal exec alml -- interpret bench/fib.sml
-cabal exec alml -- emit-c bench/fib.sml -o fib.c
-cabal exec alml -- compile bench/fib.sml --stats -o fib
+cabal exec alml -- check bench/fib/fib.sml
+cabal exec alml -- interpret bench/fib/fib.sml
+cabal exec alml -- emit-c bench/fib/fib.sml -o fib.c
+cabal exec alml -- compile bench/fib/fib.sml --stats -o fib
 ./fib
 ```
 

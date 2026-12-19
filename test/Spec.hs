@@ -63,6 +63,8 @@ examples =
     ("fun add a b = a+b fun save f = (f 2, f) val (n,g) = save (add 3) val _ = printInt (g n)", "8"),
     ("fun combine (x,y) z = x+y+z val part = combine (1,2) val _ = printInt (part 3 + part 4)", "13"),
     ("fun add a b = a+b val p=add 2 val x = if size \"a\"=1 then 4 else 5 val _ = printInt (p x)", "6"),
+    ("fun twice x = (x,x) val (a,b) = twice 3 val (s,t) = twice \"ab\" val _ = if a=b then print (s^t) else print s", "abab"),
+    ("fun fib n = if n<2 then n else fib (n-1) + fib (n-2) val _ = printInt (fib 12)", "144"),
     ("fun loop 0 = 1 | loop n = n * loop (n-1) val _ = printInt (loop 5)", "120")
   ]
 
@@ -79,7 +81,7 @@ runNative opts c = temporary $ \src -> temporary $ \out -> do
 main :: IO ()
 main = do
   let parse = parseProgram "test"
-      baseline = Options False False False False False
+      baseline = Options False False False False False False False
       checked s = frontend "test" s >>= either fail pure
   case parse "(* (* nested *) *) 2+3*4" of
     Right (Local [] (Prim "+" [_, Prim "*" _])) -> pure ()
@@ -94,6 +96,21 @@ main = do
   invalid (Let 2 (Rebuild 1 0) [1] (Return 2))
   invalid (Tail (Direct 0) [])
   invalid (Let 2 (Close 0) [1] (Return 2))
+  -- Check emitted operations, since runtime counters ignore tagged values.
+  fib <- checked "fun fib n = if n<2 then n else fib (n-1) + fib (n-2) val _ = fib 8"
+  let functionsOf opts c = do
+        src <- native opts False c >>= either fail pure
+        pure (fst (T.breakOn "static V run(Frame *frame,bool owned) {" (snd (T.breakOn "static V fn_" src))))
+      noRC src = not (any (`T.isInfixOf` src) ["release(", "retain("])
+  optimized <- functionsOf defaults fib
+  generic <- functionsOf defaults {directCalls = False} fib
+  counted <- functionsOf defaults {elideRC = False} fib
+  assert (" = fn_" `T.isInfixOf` optimized && not ("run(" `T.isInfixOf` optimized) && noRC optimized) "recursive fast path"
+  assert ("run(" `T.isInfixOf` generic && noRC generic) "dispatcher fallback"
+  assert (not (noRC counted)) "disabled RC elimination"
+  fields <- checked "fun get (b,c) = if b then ord c else 0 val _ = get (true,#\"a\")"
+  projections <- functionsOf defaults fields
+  assert ("field(" `T.isInfixOf` projections && not ("retain(field(" `T.isInfixOf` projections)) "immediate projections"
   -- A flat cons and a flat product constructor each allocate exactly once.
   -- No printing here, so the runtime counters only include the result.
   flat <- checked "datatype t = Pair of int * int [Pair (1,2)]"

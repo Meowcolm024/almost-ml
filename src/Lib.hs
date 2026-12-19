@@ -20,4 +20,5 @@ frontend path source = do
 native :: Options -> Bool -> Core -> IO (Either String Text)
 native opts stats c = do
   rt <- getDataFileName "runtime/runtime.c" >>= T.readFile
-  pure (generate rt stats <$> ownership opts (lower opts c))
+  let (immediate, program) = lowerWithImmediates opts c
+  pure (generate rt stats (directCalls opts) immediate <$> ownership opts program)

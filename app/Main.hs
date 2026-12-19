@@ -26,12 +26,14 @@ passes =
     <*> enabled "simplify" "CPS simplification"
     <*> enabled "borrow" "borrow inference"
     <*> enabled "reuse" "constructor reuse"
+    <*> enabled "direct" "direct C calls for known functions"
+    <*> enabled "elide-rc" "RC elimination for immediate values"
   where
     level "0" = Right False
     level "1" = Right True
     level _ = Left "expected -O0 or -O1"
     enabled n desc = O.flag True False (O.long ("no-" ++ n) <> O.help ("Disable " ++ desc))
-    choose on arity inlining simplification borrowing recycling = Options (on && simplification) (on && inlining) (on && borrowing) (on && recycling) (on && arity)
+    choose on arity inlining simplification borrowing recycling direct elide = Options (on && simplification) (on && inlining) (on && borrowing) (on && recycling) (on && arity) (on && direct) (on && elide)
 
 commands :: O.Parser (FilePath, Command)
 commands =

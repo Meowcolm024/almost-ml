@@ -90,6 +90,12 @@ and transfers, matches reset tokens to field counts and checks join and
 return balances. It assumes well-typed field paths and trusted primitive
 signatures. A fatal abort terminates the process without unwinding.
 
+Lowering records the IDs of values known to have type int, bool, char or
+unit. After verification the C emitter omits their retains and releases,
+including projection retains and cleanup of borrowed dispatcher arguments.
+Polymorphic values keep the generic checks. The logical ownership operations
+remain visible in `dump-rc`. Use `--no-elide-rc` to emit them all.
+
 `Backend` combines the lowered functions with `runtime/runtime.c`.
 A value is a 64-bit uintptr_t. Odd words hold immediates, including
 nullary constructor tags. Aligned pointers identify objects with a count,
@@ -110,7 +116,11 @@ Functions return one owned value or zero to bounce through the dispatcher.
 Indirect calls and tail calls enter with all slots owned. The dispatcher
 keeps borrowed slots alive and releases those references after each such
 step. A known non-tail call passes borrowed slots directly from its caller.
-Only non-tail calls require a fresh native frame. Allocation counters cover
+When the target has no tail transfers, a known non-tail call invokes
+its C function with individual value arguments. The dispatcher can still
+invoke that function for indirect or tail calls. Functions that can return
+the zero sentinel keep the frame convention. Use `--no-direct` to force
+the frame convention everywhere. Allocation counters cover
 managed objects including headers, excluding allocator overhead, IO buffers,
 native stack frames and compiler data. Profiling is optional.
 

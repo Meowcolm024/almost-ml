@@ -16,9 +16,9 @@ def run(*cmd):
     return subprocess.run(cmd, check=True, text=True, capture_output=True, timeout=120)
 
 
-def benchmark(name, tmp):
-    print(name, flush=True)
-    source = Path("bench") / name
+def benchmark(source, tmp):
+    name = source.stem
+    print(source.with_suffix(""), flush=True)
     bins = {}
     instrumented = {}
     for config, flags in CONFIGS.items():
@@ -59,6 +59,6 @@ def benchmark(name, tmp):
 
 if __name__ == "__main__":
     os.chdir(Path(__file__).resolve().parent.parent)
-    for program in ["fib", "lists", "trees", "shared"]:
+    for program in sorted(Path("bench").glob("*/*.sml")):
         with tempfile.TemporaryDirectory() as directory:
             benchmark(program, Path(directory))
