@@ -5,6 +5,9 @@ license:             BSD-3-Clause
 extra-source-files:
 - README.md
 - LICENSE
+- bench/*/*.sml
+- bench/*/*.ml
+- bench/*/*.lean
 
 dependencies:
 - base >= 4.7 && < 5
@@ -19,6 +22,7 @@ dependencies:
 
 data-files:
 - runtime/runtime.c
+- runtime/runtime-no-slab.c
 - runtime/basis.sml
 
 ghc-options:
@@ -73,3 +77,13 @@ tests:
     - -rtsopts
     dependencies:
     - almost-ml
+
+benchmarks:
+  native:
+    main: Main.hs
+    source-dirs: bench
+    dependencies:
+    - almost-ml
+    - criterion
+    - filepath
+    - temporary

@@ -2,103 +2,109 @@
 
 ## Cross-language comparison
 
-Median wall time in milliseconds on Apple Silicon, macOS arm64. Lower is
-faster. **Bold** marks the lowest median in each row. Almost ML uses all
+Mean wall time in milliseconds on Apple Silicon, macOS arm64. Lower is
+faster. **Bold** marks the lowest mean in each row. Almost ML uses all
 default optimizations and Clang 21.1.8 `-O3`. OCaml 5.5.2 uses
 `ocamlopt -O3` and Lean 4.35.0 uses `leanc -O3`. MLton 20241230 uses
-`-default-type int64`. Swift 6.4.2 uses `-O -whole-module-optimization`.
+`-default-type int64`.
 
-| Workload | Almost ML (all) | OCaml | Lean 4 | MLton | Swift | Output |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Fibonacci 32 | **6.95** | 7.34 | 10.28 | 13.26 | 7.64 | 2178309 |
-| Tail Fibonacci | 20.38 | 19.11 | 19.36 | 18.69 | **14.94** | 416450835 |
-| Quicksort, partition | 9.34 | 13.20 | 12.94 | **7.66** | 26.27 | 729674936 |
-| Quicksort, two filters | 29.87 | 16.75 | 19.72 | **10.23** | 30.73 | 729674936 |
-| Lists | 8.48 | 13.27 | 15.43 | **5.68** | 20.07 | 31251875000 |
-| Expressions | 11.38 | 10.10 | 8.61 | **6.82** | 8.38 | 62 |
-| Lambda calculus | 18.69 | **5.75** | 14.83 | 6.76 | 17.44 | 401020243 |
-| Trees | 7.71 | 10.06 | 8.64 | **6.27** | 8.43 | 8590000128 |
-| Shared updates | 9.85 | 4.44 | 11.65 | **3.15** | 14.53 | 250001000000 |
+Only Almost ML with all optimizations was retimed after switching to
+slab allocation. The other languages retain their earlier measurements.
+
+| Workload | Almost ML (all) | OCaml | Lean 4 | MLton | Output |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fibonacci 32 | **5.87** | 6.37 | 9.31 | 12.56 | 2178309 |
+| Tail Fibonacci | 19.67 | 18.92 | 18.85 | **17.70** | 416450835 |
+| Quicksort, partition | 7.57 | 12.30 | 12.04 | **6.34** | 729674936 |
+| Quicksort, two filters | 18.04 | 15.33 | 20.21 | **9.21** | 729674936 |
+| Lists | **4.78** | 12.08 | 14.25 | 5.02 | 31251875000 |
+| Expressions | **5.15** | 9.08 | 7.57 | 5.94 | 62 |
+| Lambda calculus | 9.40 | **4.78** | 15.02 | 5.57 | 401020243 |
+| Trees | **3.88** | 8.69 | 7.33 | 5.23 | 8590000128 |
+| Shared updates | 3.02 | 2.73 | 10.18 | **1.70** | 250001000000 |
 
 ## Effect of Almost ML optimizations
 
+This table and the pass comparisons below use the
+[malloc runtime](../runtime/runtime-no-slab.c) selected by `--no-slab`.
+Compare its **All** column with Almost ML above to see the allocator change.
 Each row uses the same input and C compiler settings as above. **All** is
 the default. Each **No** column disables one pass, so compare it with
-**All** in the same row. Values are median milliseconds. Small differences
+**All** in the same row. Values are mean milliseconds. Small differences
 can be noise.
 
 | Workload | All | No branch reuse | No reuse | No borrow | No arity | No direct | No elide RC | No inline | No simplify | RC |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Fibonacci 32 | 6.95 | 6.93 | 6.90 | 6.77 | 6.89 | 10.68 | 8.66 | 6.92 | 6.70 | 6.79 |
-| Tail Fibonacci | 20.38 | 20.44 | 20.39 | 19.14 | 20.34 | 20.34 | 18.87 | 19.09 | 20.57 | 19.19 |
-| Quicksort, partition | 9.34 | 18.91 | 19.81 | 8.86 | 12.36 | 10.91 | 8.90 | 8.72 | 8.78 | 20.48 |
-| Quicksort, two filters | 29.87 | 29.79 | 31.79 | 28.59 | 31.13 | 29.84 | 30.72 | 30.37 | 30.03 | 29.56 |
-| Lists | 8.48 | 8.72 | 15.34 | 7.89 | 10.08 | 9.23 | 8.42 | 7.92 | 8.11 | 13.83 |
-| Expressions | 11.38 | 11.36 | 11.50 | 11.49 | 12.11 | 12.31 | 11.78 | 12.35 | 11.60 | 11.70 |
-| Lambda calculus | 18.69 | 18.53 | 19.00 | 18.15 | 22.37 | 21.13 | 18.64 | 20.73 | 18.30 | 18.56 |
-| Trees | 7.71 | 8.04 | 12.21 | 7.67 | 7.87 | 9.06 | 7.76 | 10.81 | 7.73 | 11.64 |
-| Shared updates | 9.85 | 10.01 | 9.38 | 11.05 | 26.47 | 14.44 | 9.98 | 10.05 | 9.42 | 10.35 |
+| Fibonacci 32 | 5.96 | 6.14 | 5.97 | 5.81 | 5.97 | 9.89 | 6.72 | 5.79 | 5.98 | 6.03 |
+| Tail Fibonacci | 20.76 | 19.72 | 20.25 | 18.36 | 19.90 | 19.44 | 18.37 | 18.11 | 20.28 | 20.46 |
+| Quicksort, partition | 8.17 | 18.15 | 20.21 | 8.10 | 12.03 | 9.62 | 8.01 | 8.25 | 8.36 | 20.89 |
+| Quicksort, two filters | 28.98 | 30.62 | 30.05 | 27.48 | 28.17 | 28.88 | 29.08 | 28.77 | 28.84 | 29.62 |
+| Lists | 7.18 | 6.99 | 13.55 | 6.04 | 8.14 | 8.63 | 7.29 | 6.78 | 6.88 | 12.66 |
+| Expressions | 10.43 | 11.50 | 12.10 | 10.50 | 10.68 | 11.27 | 10.57 | 11.95 | 10.59 | 10.45 |
+| Lambda calculus | 17.87 | 17.72 | 17.89 | 17.28 | 21.27 | 20.47 | 18.69 | 20.01 | 18.21 | 17.16 |
+| Trees | 6.87 | 6.72 | 11.24 | 6.16 | 6.72 | 7.80 | 6.61 | 9.15 | 6.44 | 10.69 |
+| Shared updates | 7.84 | 8.09 | 7.66 | 8.89 | 23.87 | 12.14 | 8.06 | 7.91 | 7.86 | 8.18 |
 
 The column names correspond to the compiler flags. For example,
 `--no-branch-reuse` keeps straight-line reuse, while `--no-reuse` disables
 all constructor reuse. **RC** disables both borrowing and reuse
 (`--no-borrow --no-reuse`) and leaves the other passes enabled.
 
-- **Partition quicksort** took 9.34 ms with branch reuse and 18.91 ms
+- **Partition quicksort** took 8.17 ms with branch reuse and 18.15 ms
   without it. Either predicate outcome can reuse the input cons cell.
   Allocations fell from 1,036,211 to 100,003, and peak live managed
   memory fell from 13,295,520 to 2,800,000 bytes.
-- **Shared updates** took 9.85 ms with arity specialization and 26.47 ms
+- **Shared updates** took 7.84 ms with arity specialization and 23.87 ms
   without it. Specialization removes two closure allocations per iteration.
-- **Recursive Fibonacci** took 6.95 ms with direct calls and 10.68 ms
+- **Recursive Fibonacci** took 5.96 ms with direct calls and 9.89 ms
   without them. Its recursive calls allocate no managed objects.
 
 ## Reproduce the results
 
-From the project root, enter the pinned shell and build Almost ML.
+From the project root, enter the pinned development shell and run the
+[Cabal benchmark](Main.hs) with Criterion.
 
 ```sh
 nix develop
-cabal build
-python3 bench/run.py
+cabal bench native
 ```
 
-The shell provides Python 3, OCaml, Lean 4, MLton and Swift. Outside Nix,
-put `python3`, `ocamlopt`, `lean`, `leanc`, `mlton` and `swiftc` on PATH
-alongside the Almost ML build tools.
+The shell provides Criterion and the comparison compilers. Outside Nix,
+run `hpack` after installing the [build tools](../README.md#build), and
+put `ocamlopt`, `lean`, `leanc` and `mlton` on PATH. Cabal resolves the
+benchmark dependencies.
 
-The runner discovers each `bench/*/*.sml` file and its matching `.ml`,
-`.lean` and `.swift` sources. MLton compiles a temporary copy of the same
-SML file with a definition of `println`. Its 64-bit integers accommodate
-the generator arithmetic and sums. The runner checks each program's stdout
-against OCaml, warms each executable once and rotates the launch order
-across seven measured runs. Times include process startup and printing
-one number. Compilation and separately instrumented runs are excluded.
-The results reflect each language's data representation, optimizer and
-runtime together.
-
-To compare branch reuse on its own, run the two builds below. Add
-`--stats` for a separate instrumented run.
+Use Criterion's name prefixes to select workloads and implementations.
+Listing benchmarks does not compile the native programs.
 
 ```sh
-cabal exec alml -- compile bench/quicksort/partition.sml -o partition
-cabal exec alml -- compile bench/quicksort/partition.sml --no-branch-reuse -o straight
-./partition
-./straight
+cabal bench native --benchmark-options="--list"
+cabal bench native --benchmark-options="quicksort/partition"
+cabal bench native --benchmark-options="fib/fib/alml/all"
+cabal bench native --benchmark-options="-m pattern /alml/no-slab"
 ```
 
-## Swift implementation
+The tables above use a short run with Criterion 1.6.5.0. The times
+come from the CSV `Mean` column, converted from seconds to milliseconds.
+Use the default time limit for longer measurements.
 
-Swift uses explicit loops for tail recursion. For example,
-[tail Fibonacci](fib/tail.swift) updates both accumulators in a loop, and
-[quicksort](quicksort/partition.swift) recursively sorts the high partition
-before looping over the low partition. Non-tail calls in
-[recursive Fibonacci](fib/fib.swift) and the tree traversals remain recursive.
+```sh
+cabal bench native --benchmark-options="-L 0.1 --csv results.csv -m pattern /alml/all"
+```
 
-The list workloads use [linked nodes](List.swift) with shared tails.
-During deallocation, a node iteratively detaches uniquely owned successors
-and stops at a shared tail. This also bounds stack use when ARC releases
-the 250,000-element list.
+The runner discovers each `bench/*/*.sml` file and its matching `.ml`
+and `.lean` files. Each selected workload uses OCaml's output as its
+reference. MLton compiles a temporary copy of the same SML source with
+a definition of `println` and 64-bit integers for generator arithmetic
+and sums. Almost ML uses the same compiler library and C flags as
+`alml compile`, including the `CC` environment variable.
+
+Criterion setup builds the selected executables in a temporary directory,
+checks their output and reports Almost ML heap counters from separate
+instrumented builds. Each timed iteration launches a fresh uninstrumented
+process, collects its output and checks it against the reference.
+Compilation and statistics collection are excluded. A failed process,
+output mismatch or execution longer than 120 seconds aborts the run.
 
 ## Workloads
 
@@ -173,8 +179,10 @@ variable indices. An independent check counted 5,804 contractions and
 ## Almost ML managed heap
 
 Every instrumented run freed as many objects as it allocated. Peak bytes
-count live managed objects including headers. The default row also covers
-any modes without a separate row for that workload.
+count live managed objects including headers and exclude slab padding
+and reserved capacity. All nine default runs matched the earlier counters.
+The default row also covers any modes without a separate row for that
+workload.
 
 <details>
 <summary>Allocation, reference counting and reuse counters</summary>

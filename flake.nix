@@ -39,7 +39,8 @@
         };
 
         devShells.default = hPkgs.shellFor {
-          packages = _: [ project ];
+          packages = _: [ (pkgs.haskell.lib.doBenchmark project) ];
+          doBenchmark = true;
 
           nativeBuildInputs = [
             pkgs.stdenv.cc
@@ -49,15 +50,11 @@
             hPkgs.cabal-gild
             hPkgs.ormolu
 
-            # Native benchmark runner and comparison compilers
-            pkgs.python3
+            # Native benchmark comparison compilers
             pkgs.ocaml
             pkgs.lean4
             pkgs.mlton
-            pkgs.swift
           ];
-
-          buildInputs = [ ];
 
           shellHook = ''
             hpack --silent

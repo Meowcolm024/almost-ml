@@ -65,7 +65,9 @@ examples =
     ("fun add a b = a+b val p=add 2 val x = if size \"a\"=1 then 4 else 5 val _ = printInt (p x)", "6"),
     ("fun twice x = (x,x) val (a,b) = twice 3 val (s,t) = twice \"ab\" val _ = if a=b then print (s^t) else print s", "abab"),
     ("fun fib n = if n<2 then n else fib (n-1) + fib (n-2) val _ = printInt (fib 12)", "144"),
-    ("fun loop 0 = 1 | loop n = n * loop (n-1) val _ = printInt (loop 5)", "120")
+    ("fun loop 0 = 1 | loop n = n * loop (n-1) val _ = printInt (loop 5)", "120"),
+    -- The trailing NUL puts these strings on opposite sides of the slab cutoff.
+    ("fun grow n s = if n=0 then s else grow (n-1) (s ^ \"a\") val s = grow 255 \"\" val _ = printInt (size s) val _ = print (s ^ \"b\")", "255" ++ replicate 255 'a' ++ "b")
   ]
 
 runNative :: Options -> Core -> IO (String, String)
@@ -98,6 +100,9 @@ main = do
   invalid (Let 2 (Close 0) [1] (Return 2))
   -- Check emitted operations, since runtime counters ignore tagged values.
   fib <- checked "fun fib n = if n<2 then n else fib (n-1) + fib (n-2) val _ = fib 8"
+  slab <- native defaults False fib >>= either fail pure
+  malloc <- nativeWithAllocator Malloc defaults False fib >>= either fail pure
+  assert ("take_slot(" `T.isInfixOf` slab && not ("take_slot(" `T.isInfixOf` malloc)) "allocator selection"
   let functionsOf opts c = do
         src <- native opts False c >>= either fail pure
         pure (fst (T.breakOn "static V run(Frame *frame,bool owned) {" (snd (T.breakOn "static V fn_" src))))

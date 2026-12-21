@@ -41,11 +41,64 @@ static V divide(V x, V y, bool remainder) {
   return num(remainder ? r : q);
 }
 static Obj *obj(V x) { return (Obj *)x; }
+
+// One size class per word, including the header-only closure class.
+// Slabs stay available until shutdown. Large objects go straight to libc.
+enum { SLAB_BYTES = 64 * 1024, MAX_PAYLOAD = 256 };
+typedef struct Slab {
+  struct Slab *prev;
+} Slab;
+typedef struct {
+  Obj *available;
+  unsigned char *cursor;
+  size_t remaining;
+} Pool;
+static Slab *slabs;
+static Pool pools[MAX_PAYLOAD / sizeof(V) + 1];
+_Static_assert(sizeof(Slab) % _Alignof(Obj) == 0 &&
+               sizeof(V) % _Alignof(Obj) == 0, "unaligned slab slots");
+
+static size_t payload_words(size_t bytes) {
+  return (bytes + sizeof(V) - 1) / sizeof(V);
+}
+static Obj *take_slot(size_t bytes) {
+  size_t words = payload_words(bytes);
+  Pool *pool = &pools[words];
+  if (pool->available) {
+    Obj *p = pool->available;
+    pool->available = p->next;
+    return p;
+  }
+  size_t stride = sizeof(Obj) + words * sizeof(V);
+  if (pool->remaining < stride) {
+    Slab *s = malloc(SLAB_BYTES);
+    if (!s)
+      panic("out of memory");
+    s->prev = slabs;
+    slabs = s;
+    pool->cursor = (unsigned char *)s + sizeof(Slab);
+    pool->remaining = SLAB_BYTES - sizeof(Slab);
+  }
+  Obj *p = (Obj *)pool->cursor;
+  pool->cursor += stride;
+  pool->remaining -= stride;
+  return p;
+}
+static void recycle(Obj *p) {
+  size_t bytes = p->bytes - sizeof(Obj);
+  if (bytes > MAX_PAYLOAD) {
+    free(p);
+    return;
+  }
+  Pool *pool = &pools[payload_words(bytes)];
+  p->next = pool->available;
+  pool->available = p;
+}
 static Obj *allocate(size_t bytes) {
   if (bytes > SIZE_MAX - sizeof(Obj))
     panic("allocation overflow");
   size_t total = sizeof(Obj) + bytes;
-  Obj *p = malloc(total);
+  Obj *p = bytes <= MAX_PAYLOAD ? take_slot(bytes) : malloc(total);
   if (!p)
     panic("out of memory");
   *p = (Obj){.rc = 1, .bytes = total};
@@ -88,7 +141,7 @@ static void release(V x) {
       frees++;
       live_bytes -= p->bytes;
     }
-    free(p);
+    recycle(p);
   }
 }
 static Obj *reset(V x, size_t n) {
@@ -239,6 +292,11 @@ int main(int argc, char **argv) {
   argv_ml = argv;
   Frame frame = {0};
   release(run(&frame, true));
+  while (slabs) {
+    Slab *s = slabs;
+    slabs = s->prev;
+    free(s);
+  }
   if (STATS)
     fprintf(stderr,
             "alloc=%zu free=%zu retain=%zu release=%zu reuse=%zu missed=%zu "

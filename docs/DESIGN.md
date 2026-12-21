@@ -104,7 +104,9 @@ including projection retains and cleanup of borrowed dispatcher arguments.
 Polymorphic values keep the generic checks. The logical ownership operations
 remain visible in `dump-rc`. Use `--no-elide-rc` to emit them all.
 
-`Backend` combines the lowered functions with `runtime/runtime.c`.
+`Backend` combines the lowered functions with `runtime/runtime.c` by default.
+With `--no-slab`, `compile` and `emit-c` select `runtime/runtime-no-slab.c`,
+which uses malloc and free for every managed object.
 A value is a 64-bit uintptr_t. Odd words hold immediates, including
 nullary constructor tags. Aligned pointers identify objects with a count,
 field count, allocation size, tag, function ID and work-list link. Tuple
@@ -118,6 +120,16 @@ whole product reconstructs a tuple, which simplification can remove if
 only its projections are used. Closures use tag -1 and strings use -2. Strings have a byte
 length, trailing NUL and no managed children. The release work list
 uses dead objects themselves, so destroying deep lists is iterative.
+
+The single-threaded runtime groups payloads up to 256 bytes by size,
+rounded up to a word. Each size class draws slots from 64 KiB slabs.
+After releasing an object's children, the runtime uses its work-list
+link to put the slot on that class's free list. Allocation takes a free
+slot first, then tries unused space in the current slab. Slabs stay
+reserved until shutdown, so a temporary allocation spike can leave
+memory reserved in that class. Larger objects use malloc and free.
+The header records the exact requested size to preserve string lengths
+and keep padding and unused slab capacity out of managed heap counters.
 
 A frame holds the target ID and slots for the largest lifted arity.
 Functions return one owned value or zero to bounce through the dispatcher.
