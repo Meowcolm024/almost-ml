@@ -81,7 +81,7 @@ runNative opts c = temporary $ \src -> temporary $ \out -> do
 main :: IO ()
 main = do
   let parse = parseProgram "test"
-      baseline = Options False False False False False False False
+      baseline = Options False False False False False False False False
       checked s = frontend "test" s >>= either fail pure
   case parse "(* (* nested *) *) 2+3*4" of
     Right (Local [] (Prim "+" [_, Prim "*" _])) -> pure ()
@@ -111,6 +111,26 @@ main = do
   fields <- checked "fun get (b,c) = if b then ord c else 0 val _ = get (true,#\"a\")"
   projections <- functionsOf defaults fields
   assert ("field(" `T.isInfixOf` projections && not ("retain(field(" `T.isInfixOf` projections)) "immediate projections"
+  -- Two dead parents rebuild in different arms, the third arm returns
+  -- the original list, and keeping an alias forces a fallback allocation.
+  -- The caller must release the outer cons before change sees its child.
+  branched <-
+    checked $
+      T.unlines
+        [ "fun change xs = case xs of [] => []",
+          "  | x::ys => if x=0 then (x+1)::ys else if x=1 then (x+2)::ys else xs",
+          "fun outer xss = case xss of [] => 0 | xs::_ => hd (change xs)",
+          "val keep = [0]",
+          "val _ = printInt (outer [[0]] + outer [[1]] + outer [[2]] + outer [keep] + hd keep)"
+        ]
+  forM_ [defaults, defaults {borrow = False}, defaults {branchReuse = False}, defaults {reuse = False}] $ \opts -> do
+    (out, stats) <- runNative opts branched
+    let counts = if reuse opts && branchReuse opts then "reuse=2 missed=1 " else "reuse=0 missed=0 "
+    assert (out == "7" && counts `isInfixOf` stats) (show (opts, out, stats))
+  -- Projecting the second field rules out a one-field rebuild.
+  narrow <- checked "fun pack (_,x) = if x=0 then SOME x else NONE val _ = pack (1,0)"
+  (_, narrowStats) <- runNative defaults narrow
+  assert ("reuse=0 missed=0 " `isInfixOf` narrowStats) narrowStats
   -- A flat cons and a flat product constructor each allocate exactly once.
   -- No printing here, so the runtime counters only include the result.
   flat <- checked "datatype t = Pair of int * int [Pair (1,2)]"

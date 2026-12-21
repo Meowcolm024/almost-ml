@@ -72,14 +72,22 @@ results are unused. Unreachable lifted functions are removed.
 ## Ownership and the C ABI
 
 `Ownership` turns final calls into tail transfers and looks for a constructor
-allocation in the same straight-line block after a final projection. Reset
-consumes the parent and produces a token for that construction only.
+allocation after a final projection. At a branch the search continues
+independently in each arm. An arm can reset the parent only if it is dead
+and a construction has enough fields to include the projected slot.
+Reset and rebuild stay in the same straight-line block. No token crosses
+a branch or join. Use
+`--no-branch-reuse` to limit the search to the original block or
+`--no-reuse` to disable all constructor reuse.
 At run time, a uniquely owned object of the right field count releases its
 children and supplies storage. Otherwise reset drops the reference and
 supplies a null token. The following construction consumes either token.
 
-The mode table starts with borrowed parameters and monotonically marks
-those consumed by returns, jumps, stores, resets or calls until stable.
+Mode inference first propagates reset requirements through known calls
+and back from projected fields to their parents. Taking ownership lets
+the caller release the parent after projection, so an otherwise unique
+child can be reused. A second fixed point adds parameters consumed by
+returns, jumps, stores and calls.
 True denotes ownership. Unknown calls and trampoline transfers take owned
 arguments. Projections borrow their source and return a retained field.
 A backward live-set analysis moves the last reference, retains duplicates

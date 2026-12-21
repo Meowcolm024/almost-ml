@@ -7,8 +7,12 @@ import subprocess
 import tempfile
 from time import perf_counter_ns
 
-CONFIGS = {"rc": ["--no-borrow", "--no-reuse"], "borrow": ["--no-reuse"],
-           "reuse": [], "no-arity": ["--no-arity"]}
+PASSES = ("branch-reuse", "reuse", "borrow", "arity", "direct", "elide-rc", "inline", "simplify")
+CONFIGS = {
+    "all": [],
+    **{f"no-{p}": [f"--no-{p}"] for p in PASSES},
+    "rc": ["--no-borrow", "--no-reuse"],
+}
 ROUNDS = 7
 
 

@@ -8,10 +8,10 @@ import Data.IntSet qualified as S
 import Data.List (transpose)
 import Syntax
 
-data Options = Options {simplify :: Bool, inline :: Bool, borrow :: Bool, reuse :: Bool, analyzeArity :: Bool, directCalls :: Bool, elideRC :: Bool} deriving (Show)
+data Options = Options {simplify :: Bool, inline :: Bool, borrow :: Bool, reuse :: Bool, analyzeArity :: Bool, directCalls :: Bool, elideRC :: Bool, branchReuse :: Bool} deriving (Show)
 
 defaults :: Options
-defaults = Options True True True True True True True
+defaults = Options True True True True True True True True
 
 data Action = Lit Lit | Build Int | Field Int | Builtin Name | Close Id | Direct Id | Enter | Rebuild Id Int deriving (Show, Eq)
 

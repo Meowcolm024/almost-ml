@@ -28,12 +28,23 @@ passes =
     <*> enabled "reuse" "constructor reuse"
     <*> enabled "direct" "direct C calls for known functions"
     <*> enabled "elide-rc" "RC elimination for immediate values"
+    <*> enabled "branch-reuse" "constructor reuse across branches"
   where
     level "0" = Right False
     level "1" = Right True
     level _ = Left "expected -O0 or -O1"
     enabled n desc = O.flag True False (O.long ("no-" ++ n) <> O.help ("Disable " ++ desc))
-    choose on arity inlining simplification borrowing recycling direct elide = Options (on && simplification) (on && inlining) (on && borrowing) (on && recycling) (on && arity) (on && direct) (on && elide)
+    choose on arity inlining simplification borrowing recycling direct elide branches =
+      Options
+        { simplify = on && simplification,
+          inline = on && inlining,
+          borrow = on && borrowing,
+          reuse = on && recycling,
+          analyzeArity = on && arity,
+          directCalls = on && direct,
+          elideRC = on && elide,
+          branchReuse = on && recycling && branches
+        }
 
 commands :: O.Parser (FilePath, Command)
 commands =
@@ -71,4 +82,4 @@ main = do
       bracket (openTempFile tmp "alml.c") (removeFile . fst) $ \(file, h) -> do
         T.hPutStr h src
         hClose h
-        callProcess cc (["-std=c11", "-O2", "-x", "c", file, "-o", output] ++ ["-fsanitize=address,undefined" | sanitize])
+        callProcess cc (["-std=c11", "-O3", "-x", "c", file, "-o", output] ++ ["-fsanitize=address,undefined" | sanitize])

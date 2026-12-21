@@ -1,40 +1,83 @@
 # Native microbenchmarks
 
+## Cross-language comparison
+
+Median wall time in milliseconds on Apple Silicon, macOS arm64. Lower is
+faster. **Bold** marks the lowest median in each row. Almost ML uses all
+default optimizations and Clang 21.1.8 `-O3`. OCaml 5.5.2 uses
+`ocamlopt -O3` and Lean 4.32.1 uses `leanc -O3`.
+
+| Workload | Almost ML (all) | OCaml | Lean 4 | Output |
+| --- | ---: | ---: | ---: | ---: |
+| Fibonacci 32 | **7.11** | 7.55 | 8.50 | 2178309 |
+| Tail Fibonacci | 20.53 | 19.20 | **17.40** | 416450835 |
+| Quicksort, partition | **8.86** | 13.29 | 10.98 | 729674936 |
+| Quicksort, two filters | 29.42 | **16.85** | 18.37 | 729674936 |
+| Lists | **8.24** | 13.04 | 14.67 | 31251875000 |
+| Expressions | 11.61 | 10.29 | **7.06** | 62 |
+| Lambda calculus | 18.21 | **5.99** | 14.67 | 401020243 |
+| Trees | 7.55 | 10.32 | **7.16** | 8590000128 |
+| Shared updates | 9.23 | **4.15** | 10.64 | 250001000000 |
+
+## Effect of Almost ML optimizations
+
+Each row uses the same input and C compiler settings as above. **All** is
+the default. Each **No** column disables one pass, so compare it with
+**All** in the same row. Values are median milliseconds. Small differences
+can be noise.
+
+| Workload | All | No branch reuse | No reuse | No borrow | No arity | No direct | No elide RC | No inline | No simplify | RC |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fibonacci 32 | 7.11 | 6.97 | 7.07 | 7.06 | 6.97 | 9.90 | 8.16 | 6.96 | 7.07 | 6.98 |
+| Tail Fibonacci | 20.53 | 20.51 | 20.68 | 19.83 | 20.47 | 20.57 | 19.12 | 19.12 | 20.44 | 19.39 |
+| Quicksort, partition | 8.86 | 18.65 | 20.01 | 8.92 | 11.95 | 10.69 | 8.93 | 8.65 | 8.96 | 20.57 |
+| Quicksort, two filters | 29.42 | 29.47 | 31.10 | 29.23 | 29.86 | 29.77 | 30.11 | 29.59 | 29.49 | 29.17 |
+| Lists | 8.24 | 7.93 | 15.17 | 7.29 | 9.40 | 8.76 | 8.27 | 7.81 | 8.04 | 12.93 |
+| Expressions | 11.61 | 11.56 | 11.82 | 11.80 | 12.07 | 12.39 | 12.34 | 12.53 | 12.03 | 11.61 |
+| Lambda calculus | 18.21 | 18.71 | 19.20 | 17.94 | 22.74 | 21.52 | 18.34 | 20.54 | 18.83 | 18.22 |
+| Trees | 7.55 | 7.87 | 12.71 | 7.71 | 7.65 | 9.21 | 8.06 | 10.99 | 7.80 | 11.27 |
+| Shared updates | 9.23 | 9.37 | 8.96 | 9.77 | 25.07 | 14.15 | 10.25 | 9.66 | 9.23 | 9.66 |
+
+The column names correspond to the compiler flags. For example,
+`--no-branch-reuse` keeps straight-line reuse, while `--no-reuse` disables
+all constructor reuse. **RC** disables both borrowing and reuse
+(`--no-borrow --no-reuse`) and leaves the other passes enabled.
+
+- **Partition quicksort** took 8.86 ms with branch reuse and 18.65 ms
+  without it. Either predicate outcome can reuse the input cons cell.
+  Allocations fell from 1,036,211 to 100,003, and peak live managed
+  memory fell from 13,295,520 to 2,800,000 bytes.
+- **Shared updates** took 9.23 ms with arity specialization and 25.07 ms
+  without it. Specialization removes two closure allocations per iteration.
+- **Recursive Fibonacci** took 7.11 ms with direct calls and 9.90 ms
+  without them. Its recursive calls allocate no managed objects.
+
+## Reproduce the results
+
 Run `python3 bench/run.py` from the project root after `cabal build`.
 The script needs `ocamlopt`, `lean`, and `leanc` on PATH. With the measured
 Elan toolchain installed, use
 `ELAN_TOOLCHAIN=leanprover/lean4:v4.32.1 python3 bench/run.py`.
 
 The runner discovers each `bench/*/*.sml` file and its matching OCaml and
-Lean sources in the same folder. The runner checks
-every executable's stdout against OCaml, warms each executable once and
-rotates the launch order across seven measured runs. Times include process
-startup and printing one number. Compilation and separately instrumented
-runs are excluded. Small differences can be noise. Different representations
-and optimizers make these whole-program comparisons, not isolated measures
-of memory management.
+Lean sources in the same folder. It checks every executable's stdout
+against OCaml, warms each executable once and rotates the launch order
+across seven measured runs. Times include process startup and printing
+one number. Compilation and separately instrumented runs are excluded.
+The results reflect each language's data representation, optimizer and
+runtime together.
 
-## Results
+To compare branch reuse on its own, run the two builds below. Add
+`--stats` for a separate instrumented run.
 
-Apple Silicon, macOS arm64, Clang 21.1.8 with -O2, OCaml 5.5.2 with
-ocamlopt -O3, Lean 4.32.1 with leanc -O3. Median wall time in milliseconds.
-RC disables borrowing and reuse. Borrow enables inference only. Reuse
-enables both and is the default. No arity adds `--no-arity` to the default
-settings. All four enable direct C calls and immediate RC elimination.
-To isolate those optimizations on a single workload, compile with
-`--no-direct`, `--no-elide-rc` or both.
+```sh
+cabal exec alml -- compile bench/quicksort/partition.sml -o partition
+cabal exec alml -- compile bench/quicksort/partition.sml --no-branch-reuse -o straight
+./partition
+./straight
+```
 
-| Workload | RC | Borrow | Reuse | No arity | OCaml | Lean 4 | Output |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Fibonacci 32 | 6.75 | 6.78 | 6.71 | 6.80 | 7.43 | 8.17 | 2178309 |
-| Tail Fibonacci | 19.68 | 20.90 | 20.59 | 20.75 | 19.45 | 17.50 | 416450835 |
-| Quicksort, partition | 20.77 | 20.21 | 18.70 | 23.03 | 13.44 | 11.21 | 729674936 |
-| Quicksort, two filters | 28.45 | 30.54 | 29.30 | 29.69 | 16.57 | 18.07 | 729674936 |
-| Lists | 12.86 | 14.95 | 7.67 | 9.40 | 13.53 | 15.00 | 31251875000 |
-| Expressions, depth 15 | 11.63 | 11.39 | 11.96 | 11.73 | 10.33 | 7.20 | 62 |
-| Lambda calculus | 18.23 | 18.98 | 18.03 | 23.14 | 6.10 | 14.35 | 401020243 |
-| Trees | 11.50 | 12.28 | 7.77 | 7.74 | 9.77 | 6.96 | 8590000128 |
-| Shared updates | 9.22 | 8.74 | 8.84 | 24.31 | 4.08 | 10.14 | 250001000000 |
+## Workloads
 
 [Recursive Fibonacci](fib/fib.sml) exercises non-tail calls.
 [Tail Fibonacci](fib/tail.sml) runs 5,000,000 accumulator steps modulo
@@ -51,6 +94,16 @@ The timings include generation and checksumming. The compiler can specialize
 the single partition predicate, while the filter receives two different
 predicates. The comparison includes that difference in call overhead.
 
+The [list program](lists/lists.sml) builds 250,000 elements, runs two higher-order reverse
+maps with partially applied additions, and sums the result. Passing the
+captured addend directly removed 500,000 retains. The [tree program](trees/trees.sml)
+builds, increments and sums a full binary tree of depth 17.
+
+The [shared updates](shared/shared.sml) workload updates the head of a
+10,000-element list 500,000 times, sharing the tail and using a partial application to combine old and
+new heads. The old head remains live during each update, so every reuse
+attempt misses.
+
 ### Expression trees
 
 The [expression benchmark](expr/expr.sml) runs `eval (generate 15 3)`.
@@ -66,19 +119,9 @@ The default tree has 446,529 nodes. Generation builds both branches of
 each Ifz. Evaluation visits the condition and only the selected branch,
 choosing the first branch when the condition is zero.
 
-In a separate 21-run diagnostic using temporary instrumented C, Almost ML
-spent a median 4.95 ms building the tree, 0.38 ms evaluating it and 3.85 ms
-releasing it. Each node has a 40-byte header and a separate allocation.
-The runtime walks the entire tree to reclaim it, including unvisited
-branches. A temporary test using one preallocated buffer for all objects
-and keeping the release traversal reduced total time from 11.84 to 6.42 ms.
-That buffer was sized for this input and reclaimed at process exit.
-
-The programs also differ in when they reclaim memory. OCaml can leave the
-last tree to process exit. Lean's generated C caches this closed expression
-tree. In a diagnostic bypassing that cache and explicitly releasing the
-tree, Lean took 8.25 ms overall versus 7.14 ms with caching. The table
-above uses the original programs without diagnostic changes.
+The runtime reclaims the complete tree, including branches skipped by
+evaluation. OCaml can leave the final tree to process exit and Lean caches
+the closed expression tree.
 
 ### Untyped lambda calculus
 
@@ -104,53 +147,47 @@ The checksum folds the resulting syntax trees in prefix order, including
 variable indices. An independent check counted 5,804 contractions and
 318 terms still reducible after exhausting fuel.
 
-A separate instrumented run counted 244,191 closure allocations out of
-679,359 total and 344,645 calls through the runtime's generic closure
-entry point. Disabling arity specialization increased allocations to
-897,233 and median time from 18.03 to 23.14 ms.
+## Almost ML managed heap
 
-### Almost ML managed heap
+Every instrumented run freed as many objects as it allocated. Peak bytes
+count live managed objects including headers. The default row also covers
+any modes without a separate row for that workload.
 
-Allocations equaled frees in every run. Peak bytes count live managed
-objects including headers. Each cons or binary fork occupies one object.
+<details>
+<summary>Allocation, reference counting and reuse counters</summary>
 
 | Workload | Mode | Allocations | Retains | Releases | Reused | Missed | Peak bytes |
-|---|---|---:|---:|---:|---:|---:|---:|
-| Fibonacci | All | 3 | 0 | 3 | 0 | 0 | 139 |
-| Tail Fibonacci | All | 3 | 0 | 3 | 0 | 0 | 143 |
-| Partition | RC | 1,086,211 | 1,036,206 | 2,122,417 | 0 | 0 | 2,800,000 |
-| Partition | Borrow | 1,086,211 | 1,036,206 | 2,122,417 | 0 | 0 | 13,294,008 |
-| Partition | Reuse | 1,036,211 | 1,036,206 | 2,072,417 | 50,000 | 0 | 13,295,520 |
-| Partition | No arity | 1,086,211 | 1,972,414 | 3,058,625 | 50,000 | 0 | 13,295,520 |
-| Two filters | RC | 1,136,211 | 3,794,831 | 4,931,042 | 0 | 0 | 4,284,720 |
-| Two filters | Borrow | 1,136,211 | 3,754,295 | 4,890,506 | 0 | 0 | 13,294,008 |
-| Two filters | Reuse or no arity | 1,086,211 | 3,754,295 | 4,840,506 | 50,000 | 0 | 5,599,992 |
-| Lists | RC | 750,003 | 749,997 | 1,500,000 | 0 | 0 | 14,000,000 |
-| Lists | Borrow | 750,003 | 749,997 | 1,500,000 | 0 | 0 | 28,000,000 |
-| Lists | Reuse | 250,003 | 749,997 | 1,000,000 | 500,000 | 0 | 14,000,000 |
-| Lists | No arity | 250,007 | 1,249,997 | 1,500,004 | 500,000 | 0 | 14,000,048 |
-| Expressions | All | 446,532 | 76,316 | 522,848 | 0 | 0 | 23,474,808 |
-| Lambda | RC | 749,965 | 1,410,813 | 2,160,778 | 0 | 0 | 2,124,992 |
-| Lambda | Borrow | 749,965 | 1,375,605 | 2,125,570 | 0 | 0 | 2,124,992 |
-| Lambda | Reuse | 679,359 | 1,410,813 | 2,090,172 | 70,606 | 328,516 | 2,124,992 |
-| Lambda | No arity | 897,233 | 1,448,408 | 2,345,641 | 70,606 | 328,516 | 2,124,992 |
-| Trees | RC | 524,289 | 524,284 | 1,048,573 | 0 | 0 | 13,631,432 |
-| Trees | Borrow | 524,289 | 524,284 | 1,048,573 | 0 | 0 | 27,262,864 |
-| Trees | Reuse or no arity | 262,146 | 524,284 | 786,430 | 262,143 | 0 | 13,631,432 |
-| Shared | RC | 510,003 | 1,500,000 | 2,010,003 | 0 | 0 | 560,056 |
-| Shared | Borrow | 510,003 | 500,000 | 1,010,003 | 0 | 0 | 560,112 |
-| Shared | Reuse | 510,003 | 1,000,000 | 1,510,003 | 0 | 500,000 | 560,056 |
-| Shared | No arity | 1,510,003 | 1,000,000 | 2,510,003 | 0 | 500,000 | 560,096 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fibonacci 32 | All configurations | 3 | 0 | 3 | 0 | 0 | 139 |
+| Tail Fibonacci | All configurations | 3 | 0 | 3 | 0 | 0 | 143 |
+| Quicksort, partition | Default | 100,003 | 1,036,206 | 1,136,209 | 986,208 | 0 | 2,800,000 |
+| Quicksort, partition | no-branch-reuse | 1,036,211 | 1,036,206 | 2,072,417 | 50,000 | 0 | 13,295,520 |
+| Quicksort, partition | no-reuse | 1,086,211 | 1,036,206 | 2,122,417 | 0 | 0 | 13,294,008 |
+| Quicksort, partition | no-arity | 150,003 | 1,972,414 | 2,122,417 | 986,208 | 0 | 2,800,000 |
+| Quicksort, partition | rc | 1,086,211 | 1,036,206 | 2,122,417 | 0 | 0 | 2,800,000 |
+| Quicksort, two filters | Default | 1,086,211 | 3,754,295 | 4,840,506 | 50,000 | 0 | 5,599,992 |
+| Quicksort, two filters | no-reuse | 1,136,211 | 3,754,295 | 4,890,506 | 0 | 0 | 13,294,008 |
+| Quicksort, two filters | no-borrow | 1,086,211 | 3,794,831 | 4,881,042 | 50,000 | 0 | 4,284,832 |
+| Quicksort, two filters | rc | 1,136,211 | 3,794,831 | 4,931,042 | 0 | 0 | 4,284,720 |
+| Lists | Default | 250,003 | 749,997 | 1,000,000 | 500,000 | 0 | 14,000,000 |
+| Lists | no-reuse | 750,003 | 749,997 | 1,500,000 | 0 | 0 | 28,000,000 |
+| Lists | no-arity | 250,007 | 1,249,997 | 1,500,004 | 500,000 | 0 | 14,000,048 |
+| Lists | rc | 750,003 | 749,997 | 1,500,000 | 0 | 0 | 14,000,000 |
+| Expressions | All configurations | 446,532 | 76,316 | 522,848 | 0 | 0 | 23,474,808 |
+| Lambda calculus | Default | 679,359 | 1,410,813 | 2,090,172 | 70,606 | 332,069 | 2,124,992 |
+| Lambda calculus | no-branch-reuse | 679,359 | 1,410,813 | 2,090,172 | 70,606 | 328,516 | 2,124,992 |
+| Lambda calculus | no-reuse | 749,965 | 1,375,605 | 2,125,570 | 0 | 0 | 2,124,992 |
+| Lambda calculus | no-arity | 897,233 | 1,448,408 | 2,345,641 | 70,606 | 332,069 | 2,124,992 |
+| Lambda calculus | no-inline | 730,070 | 1,410,813 | 2,140,883 | 19,895 | 141,739 | 2,124,992 |
+| Lambda calculus | rc | 749,965 | 1,410,813 | 2,160,778 | 0 | 0 | 2,124,992 |
+| Trees | Default | 262,146 | 524,284 | 786,430 | 262,143 | 0 | 13,631,432 |
+| Trees | no-reuse | 524,289 | 524,284 | 1,048,573 | 0 | 0 | 27,262,864 |
+| Trees | no-inline | 393,218 | 524,284 | 917,502 | 131,071 | 0 | 13,631,432 |
+| Trees | rc | 524,289 | 524,284 | 1,048,573 | 0 | 0 | 13,631,432 |
+| Shared updates | Default | 510,003 | 1,000,000 | 1,510,003 | 0 | 500,000 | 560,056 |
+| Shared updates | no-reuse | 510,003 | 500,000 | 1,010,003 | 0 | 0 | 560,112 |
+| Shared updates | no-borrow | 510,003 | 1,500,000 | 2,010,003 | 0 | 500,000 | 560,056 |
+| Shared updates | no-arity | 1,510,003 | 1,000,000 | 2,510,003 | 0 | 500,000 | 560,096 |
+| Shared updates | rc | 510,003 | 1,500,000 | 2,010,003 | 0 | 0 | 560,056 |
 
-The list program builds 250,000 elements, runs two higher-order reverse
-maps with partially applied additions, and sums the result. Passing the
-captured addend directly removed 500,000 retains. The depth-17 tree program
-builds, increments and sums a full binary tree. Storing both children
-directly reduced default allocations from 393,217 in the previous version
-to 262,146. Disabling arity specialization had no effect on tree allocations.
-
-The persistent workload updates the head of a 10,000-element list 500,000
-times, sharing the tail and using a partial application to combine old and
-new heads. The old head remains live during each update, so every reuse
-attempt misses. Arity analysis eliminated two closure allocations per
-iteration, cutting median time from 24.31 to 8.84 ms in this run.
+</details>

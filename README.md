@@ -42,7 +42,9 @@ cabal exec alml -- compile bench/fib/fib.sml --stats -o fib
 ```
 
 The example prints `2178309`. Memory statistics go to stderr. Set `CC` to
-choose a C compiler. Use `cabal exec alml -- --help` for all commands and
+choose a C compiler. Native compilation uses `-O3`. The `-O0` option on
+`alml compile` disables optional ML passes while keeping C optimization
+enabled. Use `cabal exec alml -- --help` for all commands and
 `cabal exec alml -- compile --help` for optimization switches.
 
 See the [source library](runtime/basis.sml), [language and compiler design](docs/DESIGN.md),

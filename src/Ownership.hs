@@ -26,7 +26,7 @@ prepare opts = go
     go (Let i a xs b) =
       let body = go b
        in Let i a xs $ case (a, xs) of
-            (Field _, [x]) | reuse opts, S.notMember x (live body), Just (size, rest) <- reserve x body -> Reset x size rest
+            (Field j, [x]) | reuse opts -> reserve x (j + 1) body
             _ -> body
     go (Branch x gs a b) = Branch x gs (go a) (go b)
     go (Join j a b) = Join j (go a) (go b)
@@ -34,18 +34,50 @@ prepare opts = go
     call (Direct _) = True
     call Enter = True
     call _ = False
-    -- No token crosses a control-flow split or join.
-    reserve x (Let i (Build k) xs b) | not (null xs) = Just (length xs, Let i (Rebuild x k) xs b)
-    reserve x (Let i a xs b) = fmap (Let i a xs) <$> reserve x b
-    reserve x (Reset y n b) = fmap (Reset y n) <$> reserve x b
-    reserve _ _ = Nothing
+    -- Keep reset at the start of the straight-line prefix so recursive
+    -- calls can reuse children. At a split, start a fresh search per arm.
+    -- A path without a rebuild never acquires a token. Stop at joins.
+    -- The projected slot gives a lower bound on the parent's width.
+    reserve x minWidth = search id
+      where
+        search prefix code = case code of
+          Let i (Build k) xs b
+            | length xs >= minWidth,
+              S.notMember x (live code) ->
+                Reset x (length xs) (prefix (Let i (Rebuild x k) xs b))
+          Let i a xs b | x `notElem` xs -> search (prefix . Let i a xs) b
+          Reset y n b | x /= y -> search (prefix . Reset y n) b
+          Branch y gs a b
+            | branchReuse opts ->
+                prefix (Branch y gs (search id a) (search id b))
+          _ -> prefix code
 
 inferModes :: Options -> Program -> Modes
-inferModes opts fs = loop (M.fromList [(f, map (const (not (borrow opts))) ps) | Function f ps _ <- fs])
+inferModes opts fs
+  | not (borrow opts) = initial True
+  | otherwise = loop needs reusable
   where
-    loop table =
-      let next = M.fromList [(f, [S.member p used | p <- ps]) | Function f ps b <- fs, let used = needs table b]
-       in if not (borrow opts) || table == next then table else loop next
+    initial owned = M.fromList [(f, map (const owned) ps) | Function f ps _ <- fs]
+    loop demand table =
+      let inferred = M.fromList [(f, [S.member p used | p <- ps]) | Function f ps b <- fs, let used = demand table b]
+          next = M.unionWith (zipWith (||)) table inferred
+       in if table == next then table else loop demand next
+    -- Borrowing the parent keeps a second reference to its projected
+    -- child alive throughout the call. Propagate reset demand first so
+    -- unrelated owned uses (e.g. returning a field) don't force ownership.
+    reusable = if reuse opts then loop resets (initial False) else initial False
+    resets table = go
+      where
+        targets f xs = S.fromList [x | (x, True) <- zip xs (M.findWithDefault [] f table)]
+        go (Reset x _ b) = S.insert x (go b)
+        go (Let i (Field _) [x] b) =
+          let used = go b in if S.member i used then S.insert x used else used
+        go (Let _ (Direct f) xs b) = targets f xs <> go b
+        go (Let _ _ _ b) = go b
+        go (Tail (Direct f) xs) = targets f xs
+        go (Branch _ _ a b) = go a <> go b
+        go (Join _ a b) = go a <> go b
+        go _ = S.empty
     needs table = go
       where
         go (Let _ a xs b) = S.fromList [x | (x, True) <- zip xs (modes table a xs)] <> go b
