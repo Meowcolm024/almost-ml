@@ -8,24 +8,29 @@ import Data.Text.IO qualified as T
 import Lib (Allocator (..), compileC, frontend, nativeWithAllocator)
 import System.Directory (copyFile, createDirectoryIfMissing, doesDirectoryExist, listDirectory)
 import System.Exit (ExitCode (..))
-import System.FilePath (dropExtension, replaceExtension, takeExtension, takeFileName, (</>))
+import System.FilePath (dropExtension, replaceExtension, takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Process (callProcess, readProcessWithExitCode)
 import System.Timeout (timeout)
 
-configs :: [(String, Options)]
-configs =
+sharedConfigs :: [(String, Options)]
+sharedConfigs =
   [ ("all", defaults),
-    ("no-branch-reuse", defaults {branchReuse = False}),
     ("no-reuse", defaults {reuse = False, branchReuse = False}),
-    ("no-borrow", defaults {borrow = False}),
-    ("no-arity", defaults {analyzeArity = False}),
-    ("no-direct", defaults {directCalls = False}),
-    ("no-elide-rc", defaults {elideRC = False}),
-    ("no-inline", defaults {inline = False}),
-    ("no-simplify", defaults {simplify = False}),
-    ("rc", defaults {borrow = False, reuse = False, branchReuse = False})
+    ("no-borrow", defaults {borrow = False})
   ]
+
+mallocConfigs :: [(String, Options)]
+mallocConfigs =
+  sharedConfigs
+    ++ [ ("no-branch-reuse", defaults {branchReuse = False}),
+         ("no-arity", defaults {analyzeArity = False}),
+         ("no-direct", defaults {directCalls = False}),
+         ("no-elide-rc", defaults {elideRC = False}),
+         ("no-inline", defaults {inline = False}),
+         ("no-simplify", defaults {simplify = False}),
+         ("rc", defaults {borrow = False, reuse = False, branchReuse = False})
+       ]
 
 run :: FilePath -> IO (String, String)
 run exe = do
@@ -48,17 +53,17 @@ workload tmp file =
     bgroup name $
       [ bench "ocaml" (nfIO (checked expected ocaml)),
         target expected "lean" buildLean,
-        target expected "mlton" buildMLton,
-        target expected "alml/no-slab" (buildML expected Malloc defaults)
+        target expected "mlton" buildMLton
       ]
-        ++ [target expected ("alml/" ++ mode) (buildML expected Slab opts) | (mode, opts) <- configs]
+        ++ groupML expected "alml/malloc/" Malloc mallocConfigs
+        ++ groupML expected "alml/slab/" Slab sharedConfigs
   where
     name = dropExtension file
     source = "bench" </> file
     dir = tmp </> name
     ocaml = dir </> "ocaml"
     reference = do
-      createDirectoryIfMissing True (dir </> "alml")
+      createDirectoryIfMissing True dir
       let ml = dir </> replaceExtension (takeFileName file) "ml"
       copyFile (replaceExtension source "ml") ml
       callProcess "ocamlopt" ["-O3", ml, "-o", ocaml]
@@ -69,7 +74,7 @@ workload tmp file =
     -- first correctness check run outside Criterion's timed action.
     target expected label build =
       let exe = dir </> label
-          setup = build exe >> void (checked expected exe)
+          setup = createDirectoryIfMissing True (takeDirectory exe) >> build exe >> void (checked expected exe)
        in env setup $ \_ -> bench label (nfIO (checked expected exe))
     buildLean exe = do
       let c = exe ++ ".c"
@@ -80,13 +85,15 @@ workload tmp file =
       program <- T.readFile source
       T.writeFile sml ("fun println s = print (s ^ \"\\n\")\n" <> program)
       callProcess "mlton" ["-default-type", "int64", "-output", exe, sml]
-    buildML expected allocator opts exe = do
+    groupML expected prefix allocator configs =
+      [target expected label (buildML expected label allocator opts) | (mode, opts) <- configs, let label = prefix ++ mode]
+    buildML expected label allocator opts exe = do
       core <- T.readFile source >>= frontend source >>= either fail pure
       let compile stats path = nativeWithAllocator allocator opts stats core >>= either fail (compileC path False)
           instrumented = exe ++ "-stats"
       compile True instrumented
       report <- checked expected instrumented
-      putStr (name ++ "/alml/" ++ takeFileName exe ++ " " ++ report)
+      putStr (name ++ "/" ++ label ++ " " ++ report)
       compile False exe
 
 main :: IO ()
