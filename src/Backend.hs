@@ -1,8 +1,8 @@
-module Backend (generate) where
+module Backend (generate, generateModule, symbol, slots) where
 
 import CPS
 import Core (Id)
-import Data.Char (ord)
+import Data.Char (isAlphaNum, isAscii, ord)
 import Data.IntMap.Strict qualified as M
 import Data.IntSet qualified as S
 import Data.List (intercalate)
@@ -54,7 +54,28 @@ primitive n xs = case (n, xs) of
      in "num(" ++ cast ++ "integer(" ++ a ++ ")" ++ op ++ cast ++ "integer(" ++ b ++ "))"
   _ -> "invalid_primitive()"
 
-data Layout = Layout {direct :: S.IntSet, immediate :: S.IntSet}
+type External = M.IntMap (Name, Int)
+
+data Layout = Layout {direct :: S.IntSet, immediate :: S.IntSet, external :: External}
+
+symbol :: Name -> String
+symbol n = "alml_mod_" ++ concatMap escape (T.unpack n)
+  where
+    escape c | isAscii c && isAlphaNum c = [c]
+    escape c = "_" ++ show (ord c) ++ "_"
+
+global :: (Name, Int) -> String
+global (n, i) = "field(" ++ symbol n ++ "_values," ++ show i ++ ")"
+
+exportName :: (Name, Int) -> String
+exportName (n, i) = symbol n ++ "_call_" ++ show i
+
+descriptor :: Id -> String
+descriptor f = "desc_" ++ ident f
+
+array :: [String] -> String
+array [] = "NULL"
+array xs = "(V[]){" ++ intercalate "," xs ++ "}"
 
 -- Only transfers through the dispatcher need a mutable caller frame.
 data Exit = Dispatch | LocalLoop deriving (Eq)
@@ -77,18 +98,22 @@ action :: Layout -> Action -> [Id] -> String
 action layout a xs = case a of
   Lit l -> lit l
   Field j -> "field(" ++ args ++ "," ++ show j ++ ")"
-  Build k -> make "NULL" k 0
-  Rebuild x k -> make ("token_" ++ ident x) k 0
-  Close f -> make "NULL" (-1) f
+  Build k -> make "NULL" k "NULL"
+  Rebuild x k -> make ("token_" ++ ident x) k "NULL"
+  Global n i -> "alml_retain(" ++ global (n, i) ++ ")"
+  Close f
+    | Just target <- M.lookup f (external layout) ->
+        if null xs then "alml_retain(" ++ global target ++ ")" else "partial(" ++ global target ++ "," ++ show (length xs) ++ "," ++ array vs ++ ")"
+  Close f -> make "NULL" (-1) ("&" ++ descriptor f)
   Builtin n -> primitive n vs
+  Direct f | Just target <- M.lookup f (external layout) -> exportName target ++ "(" ++ args ++ ")"
   Direct f | S.member f (direct layout) -> fn f ++ "(" ++ args ++ ")"
-  Direct f | null xs -> "run(&(Frame){.fn=" ++ show f ++ "},false)"
-  Direct f -> "run(&(Frame){" ++ show f ++ ",{" ++ args ++ "}},false)"
+  Direct f -> "invoke(&" ++ descriptor f ++ "," ++ array vs ++ ",false)"
   Enter -> "apply(" ++ args ++ ")"
   where
     vs = map ident xs
     args = intercalate "," vs
-    make token k f = "alml_make(" ++ token ++ "," ++ show k ++ "," ++ show f ++ "," ++ show (length xs) ++ "," ++ (if null xs then "NULL" else "(V[]){" ++ args ++ "}") ++ ")"
+    make token k target = "alml_make(" ++ token ++ "," ++ show k ++ "," ++ target ++ "," ++ show (length xs) ++ "," ++ array vs ++ ")"
 
 condition :: Id -> Guard -> String
 condition x gs = intercalate " && " (map test gs)
@@ -119,7 +144,8 @@ code layout ps = go
             save = ["V next_" ++ p ++ " = " ++ x ++ ";" | (p, x) <- moves]
             assign = [p ++ " = next_" ++ p ++ ";" | (p, _) <- moves]
          in ["{"] ++ indent (save ++ assign ++ ["goto loop;"]) ++ ["}"]
-      Tail (Direct f) xs -> ["frame->fn = " ++ show f ++ ";"] ++ [slot i ++ " = " ++ ident x ++ ";" | (i, x) <- zip [0 ..] xs] ++ ["return 0;"]
+      Tail (Direct f) xs | Just target <- M.lookup f (external layout) -> ["return forward(frame," ++ global target ++ "," ++ array (map ident xs) ++ ");"]
+      Tail (Direct f) xs -> ["frame->fn = &" ++ descriptor f ++ ";"] ++ [slot i ++ " = " ++ ident x ++ ";" | (i, x) <- zip [0 ..] xs] ++ ["return 0;"]
       Tail _ xs -> ["return enter(frame," ++ intercalate "," (map ident xs) ++ ");"]
       Branch x gs a b -> ["if (" ++ condition x gs ++ ") {"] ++ indent (go a) ++ ["} else {"] ++ indent (go b) ++ ["}"]
       Join j a b -> ["V " ++ ident j ++ ";", "{"] ++ indent (go a) ++ ["}", "join_" ++ ident j ++ ": ;"] ++ go b
@@ -129,21 +155,62 @@ code layout ps = go
 indent :: [String] -> [String]
 indent = map ("  " ++)
 
+slots :: Program -> Int
+slots fs = maximum (1 : [length ps | Function _ ps _ <- fs])
+
 generate :: Bool -> S.IntSet -> (Modes, Program) -> T.Text
-generate enableDirect values (table, fs) =
-  T.pack
-    ( unlines $
-        ["#define ALML_SLOTS " ++ show (maximum (1 : [length ps | Function _ ps _ <- fs])), "#include \"program.h\"", "", "static size_t arity(int fn) {", "  switch(fn) {"]
-          ++ ["    case " ++ show f ++ ": return " ++ show (length ps) ++ ";" | Function f ps _ <- fs]
-          ++ ["    default: alml_panic(\"bad function\");", "  }", "}"]
-          ++ [signature f ps ++ ";" | Function f ps _ <- fs, fast f]
-          ++ concatMap function fs
-          ++ ["static V run(Frame *frame,bool owned) {", "  for (;;) {", "    V result;", "    switch(frame->fn) {"]
-          ++ indent (indent (concatMap dispatch fs))
-          ++ ["    default: alml_panic(\"bad call\");", "    }", "    if (result) return result;", "    owned = true;", "  }", "}", "", "V alml_entry(void) {", "  Frame frame = {0};", "  return run(&frame, true);", "}"]
-    )
+generate = generateModule Nothing [] M.empty []
+
+-- Each exported wrapper supplies its closure's hidden captures. Its public
+-- arguments follow the modes published in the interface.
+generateModule :: Maybe Name -> [Name] -> External -> [(Int, Id, Int)] -> Bool -> S.IntSet -> (Modes, Program) -> T.Text
+generateModule home deps imports exports enableDirect values (table, fs) =
+  T.pack $
+    unlines $
+      header
+        ++ ["#include \"program.h\""]
+        ++ declarations
+        ++ ["static V step(Frame *, bool);"]
+        ++ ["static const AlmlFn " ++ descriptor f ++ " = {" ++ show f ++ "," ++ show (length ps) ++ ",step};" | Function f ps _ <- fs]
+        ++ [signature f ps ++ ";" | Function f ps _ <- fs, fast f]
+        ++ concatMap function fs
+        ++ [ "static V run(Frame *frame,bool owned) {",
+             "  for (;;) {",
+             "    V result = " ++ stepCall ++ "(frame,owned);",
+             "    if (result) return result;",
+             "    owned = true;",
+             "  }",
+             "}",
+             "static V step(Frame *frame,bool owned) {",
+             "  V result;",
+             "  switch(frame->fn->id) {"
+           ]
+        ++ indent (concatMap dispatch fs)
+        ++ ["  default: alml_panic(\"bad call\");", "  }", "  return result;", "}"]
+        ++ entry
   where
-    layout = Layout (S.fromList [f | Function f _ b <- fs, enableDirect, Dispatch `notElem` exits b]) values
+    header = case home of
+      Nothing -> ["#define ALML_SLOTS " ++ show (slots fs)]
+      Just _ -> ["#include <stddef.h>", "extern const size_t alml_slots;", "#define ALML_SLOTS alml_slots"]
+    stepCall = maybe "step" (const "frame->fn->step") home
+    declarations =
+      ["extern V " ++ symbol n ++ "_values;" | n <- deps]
+        ++ ["extern V " ++ exportName target ++ "(" ++ intercalate "," (map (const "V") flags) ++ ");" | (f, target) <- M.toList imports, Just flags <- [M.lookup f table]]
+    entry = case home of
+      Nothing -> ["V alml_entry(void) { return invoke(&desc_v0,NULL,true); }"]
+      Just n -> ["V " ++ symbol n ++ "_values;", "void " ++ symbol n ++ "_init(void) { " ++ symbol n ++ "_values = invoke(&desc_v0,NULL,true); }"] ++ concatMap (wrapper n) exports
+    wrapper n (index, f, arity) =
+      let flags = M.findWithDefault [] f table
+          captures = take (length flags - arity) flags
+          load i owned = let v = "field(" ++ global (n, index) ++ "," ++ show i ++ ")" in if owned then "alml_retain(" ++ v ++ ")" else v
+          args = ["a" ++ show i | i <- [0 .. arity - 1]]
+          actual = zipWith load [0 :: Int ..] captures ++ args
+          call
+            | Just target <- M.lookup f imports = exportName target ++ "(" ++ intercalate "," args ++ ")"
+            | fast f = fn f ++ "(" ++ intercalate "," actual ++ ")"
+            | otherwise = "invoke(&" ++ descriptor f ++ "," ++ array actual ++ ",false)"
+       in ["V " ++ exportName (n, index) ++ "(" ++ intercalate "," (map ("V " ++) args) ++ ") {", "  return " ++ call ++ ";", "}"]
+    layout = Layout (S.fromList [f | Function f _ b <- fs, enableDirect, Dispatch `notElem` exits b]) values imports
     fast f = S.member f (direct layout)
     signature f ps =
       let params

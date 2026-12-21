@@ -8,21 +8,22 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
+import Discovery (Search (..), loadSource, wholeSource)
 import Ownership
 import Paths_almost_ml (getDataFileName)
-import Syntax
 import System.Directory (getTemporaryDirectory, removeFile)
 import System.Environment (lookupEnv)
 import System.IO (hClose, openTempFile)
+import System.IO.Error (tryIOError)
 import System.Process (callProcess)
 
 frontend :: FilePath -> Text -> IO (Either String Core)
-frontend path source = do
-  basis <- getDataFileName "runtime/basis.sml" >>= T.readFile
-  pure $ do
-    preludeML <- parseProgram "basis.sml" basis
-    program <- parseProgram path source
-    case preludeML of Local ds _ -> check (Local ds program); _ -> Left "invalid basis"
+frontend = frontendWith (Search [] Nothing)
+
+frontendWith :: Search -> FilePath -> Text -> IO (Either String Core)
+frontendWith search path source = do
+  resultOrError <- tryIOError (loadSource search path source >>= wholeSource)
+  pure (either (Left . show) check resultOrError)
 
 data Allocator = Slab | Malloc
 

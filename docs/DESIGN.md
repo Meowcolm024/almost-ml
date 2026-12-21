@@ -20,8 +20,8 @@ and ordered pattern matching. It uses Haskell's own memory management.
 
 This is an SML subset. Constructors in patterns start with uppercase letters
 except for built-in lists. Use parentheses around constructor patterns in
-function parameters. Use concrete types in annotations. Dotted library names
-are ordinary identifiers. There are no modules, records, references,
+function parameters. Use concrete types in expression annotations.
+There are no records, references,
 exceptions, numeric overloading or polymorphic equality. Comparisons take
 integers. Signed integers wrap at 63 bits, division rounds down, negative
 output uses `~`. Strings are byte sequences, source string literals are
@@ -33,6 +33,106 @@ cells. Discarded expressions may have any type. Match coverage is unchecked.
 Failed matches, invalid primitive arguments and IO failures terminate the
 program. Diagnostics and exit details can differ between backends. The
 interpreter is a small-input oracle and has no native stack or space guarantee.
+
+## Structures and separate compilation
+
+Structures are nonrecursive and declarations take effect from left to
+right. A right-hand side sees the previous environment, including any
+older structure with the same name. A replacement hides the entire old
+structure. Aliases and `open` reuse existing bindings and type identities.
+Named and inline transparent signatures support `val`, abstract and
+manifest `type`, single `datatype` and nested `structure` specs. A value
+implementation must be at least as polymorphic as its specification.
+Matching uses rigid variables for the required type and fresh variables
+for the provided type. Only specified members survive. Named signatures
+are local to their source scope. Opaque sealing, functors, sharing,
+`where type` and signature inclusion are outside this subset.
+
+`Discovery` collects free structure paths and traverses file dependencies
+in first-reference order. The linker calls initializers in DFS postorder
+and releases their roots in reverse order. Cycles fail before execution.
+The source-only frontend nests the same files into one expression for
+interpretation, dumps and whole-program compilation.
+
+`Modules` writes a versioned textual interface with the public bindings,
+module dependencies, export slots, parameter modes, frame size and bounded
+typed function bodies. These are trusted build artifacts. Datatype names
+include the defining unit. Imported variables receive fresh local IDs.
+A published function has a fixed external arity and its wrapper supplies
+hidden captures from the rooted closure. Other values use a slot load.
+Cross-module inlining and specialization are enabled by default. Disable
+them independently with `--no-cross-inline` and `--no-cross-specialize`.
+For cross-module optimization, functions with no free variables except
+possibly themselves can supply an unfolding (up to 8192 serialized
+characters). The client visits original saturated call sites once,
+renames binders and instantiates types. Private copies go through ordinary
+CPS specialization and ownership inference. Capturing functions and
+partial applications retain the public calling convention.
+
+### Using modules
+
+A file named `Counter.ml` can contain plain declarations or a matching
+structure, optionally preceded by signature declarations.
+
+```sml
+signature COUNTER = sig
+  type t
+  val next : t -> t
+end
+
+structure Counter : COUNTER = struct
+  type t = int
+  val step = 1
+  fun next n = n + step
+end
+```
+
+Transparent ascription preserves the equality of `Counter.t` and `int`
+and hides `Counter.step`. Omitting `: COUNTER` exports all members.
+In `Main.sml` you can use the structure directly.
+
+```sml
+val n : Counter.t = 41
+val _ = printInt (Counter.next n)
+```
+
+```sh
+# Build src/Counter.ml once, then use its interface and object in a client.
+cabal exec alml -- module src/Counter.ml -o objects
+cabal exec alml -- check Main.sml -I objects
+cabal exec alml -- compile Main.sml -I objects -o main
+# Alternatively, resolve the source modules together.
+cabal exec alml -- compile Main.sml -I src --whole-program -o main
+```
+
+For each module, the compiler searches the input directory, then each
+`-I DIR` in order, then the [library](../library). Use `--library DIR` to
+replace the library, including `Prelude.ml`. Separate compilation and
+`check` prefer `.almi`, then `.ml`, then `.sml` within each directory.
+Whole-program commands use sources.
+
+Each compilation unit except `Prelude` starts with an implicit `open Prelude`.
+For example, `map` and `Prelude.map` refer to the same binding until a
+local declaration shadows `map`. The implicit open contributes no exports.
+Re-exporting an imported function explicitly, as [List](../library/List.ml)
+does, preserves its arity, parameter ownership and available unfolding.
+
+`Prelude` initializes once before its clients. Its own source starts with
+the compiler built-ins. Since other modules depend on `Prelude`, importing
+one of them into `Prelude` creates a cycle. Whole-program compilation and
+the interpreter also define and open the structure once. To reuse a
+precompiled prelude across builds, put its interface and object on the
+search path.
+
+```sh
+cabal exec alml -- module library/Prelude.ml -o objects
+cabal exec alml -- compile Main.sml -I objects -o main
+```
+
+`module` writes interfaces and objects for the input and newly compiled
+dependencies to the output directory (default `.`). Keep `.almi` and `.o`
+files together. Rebuild dependents after changing a module, the prelude
+or the compiler because stale interfaces are not detected automatically.
 
 ## Control flow and representations
 
@@ -117,23 +217,26 @@ with one allocator, either `runtime/runtime.c` for slabs or
 `runtime/runtime-no-slab.c` for malloc. `runtime/main.c` initializes the
 library, calls `alml_entry`, releases its result and shuts down the heap.
 
-`Backend` emits one C translation unit. Its only external definition is
-`alml_entry`. The generated code sets `ALML_SLOTS` before including
-`runtime/program.h`, which supplies the frame and closure application
-helpers. The arity table, dispatcher and lifted functions have internal
-linkage. The library can therefore be compiled without knowing the
-program's maximum arity. Function IDs in closures still refer to a single
-program's dispatcher.
+`Backend` emits a dispatcher for each translation unit. A closure points
+to a static descriptor containing its arity, local ID and dispatcher.
+Tail transfers change the descriptor in the current frame. The generated
+link driver defines `alml_slots` using the largest frame size across units.
+The runtime itself is independent of this size.
 
-`emit-unit` exposes this boundary for [separate linking](../README.md#link-the-runtime-separately).
-`emit-c` and `compile` bundle the same sources into a standalone unit,
-selecting the allocator with `--no-slab` and statistics with `--stats`.
+`emit-c -o DIR` writes the [C build directory](../README.md#usage)
+using the same module graph and link driver as separate compilation.
+Run the C compiler from that directory with `@inputs.rsp` to use the
+current source units and precompiled objects. Repeated runs may overwrite
+files tracked in `.alml-files` and leave older, unused files in place.
+`emit-c -o DIR --whole-program` and
+`compile --whole-program` bundle the runtime and program into one standalone unit. Native builds select the allocator with
+`--no-slab` and statistics with `--stats`.
 
 ### Values and allocation
 
 A value is a 64-bit uintptr_t. Odd words hold immediates, including
 nullary constructor tags. Aligned pointers identify objects with a count,
-field count, allocation size, tag, function ID and work-list link. Tuple
+field count, allocation size, tag and a slot shared by the live closure descriptor and the release work-list link. Tuple
 tag 0 and list tags 1 and 2 are reserved. A cons stores head and tail
 directly. The outer product of a declared constructor payload becomes
 fields in the tagged object. Nested tuples retain their own representation.

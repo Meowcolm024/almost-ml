@@ -2,7 +2,7 @@ module Syntax where
 
 import Control.Monad (guard, void)
 import Control.Monad.Combinators.Expr
-import Data.Char (isUpper, ord)
+import Data.Char (isAlphaNum, isLetter, isUpper, ord)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as E
@@ -15,13 +15,17 @@ type Parser = Parsec Void Text
 
 type Name = Text
 
-data Lit = I Integer | B Bool | U | Ch Char | Str Text deriving (Show, Eq, Ord)
+data Lit = I Integer | B Bool | U | Ch Char | Str Text deriving (Show, Read, Eq, Ord)
 
 data Pat = Wild | Bind Name | LitP Lit | TupleP [Pat] | ConP Name [Pat] | Typed Pat Ty deriving (Show)
 
 data Ty = Param Name | Named Name [Ty] deriving (Show)
 
-data Decl = Val Pat Expr | Fun [(Name, [Pat], Expr)] | Data [([Name], Name, [(Name, Maybe Ty)])] | Alias [Name] Name Ty deriving (Show)
+data Sig = NamedSig Name | Specs [Spec] deriving (Show)
+
+data Spec = ValueSpec Name Ty | TypeSpec [Name] Name (Maybe Ty) | DataSpec [Name] Name [(Name, Maybe Ty)] | StructSpec Name Sig deriving (Show)
+
+data Decl = Val Pat Expr | Fun [(Name, [Pat], Expr)] | Data [([Name], Name, [(Name, Maybe Ty)])] | Alias [Name] Name Ty | Structure Name (Maybe Sig) (Either Name [Decl]) | Signature Name Sig | Unpack Name [Decl] | Open [Name] deriving (Show)
 
 data Expr = Var Name | Literal Lit | App Expr Expr | Lambda Pat Expr | Tuple [Expr] | Prim Name [Expr] | Match Expr [(Pat, Expr)] | Local [Decl] Expr | Ann Expr Ty deriving (Show)
 
@@ -40,8 +44,13 @@ kw w = void (L.lexeme spaceML (try (string w <* notFollowedBy identRest)))
 name :: Parser Name
 name = L.lexeme spaceML $ try $ do
   n <- T.cons <$> (letterChar <|> char '_') <*> (T.pack <$> many identRest)
-  guard (n `notElem` T.words "val fun and datatype type of let in end case fn if then else true false div mod andalso orelse _")
+  guard (all validName (T.splitOn "." n))
   pure n
+
+validName :: Name -> Bool
+validName n = case T.uncons n of
+  Just (c, rest) -> (isLetter c || c == '_') && T.all (\a -> isAlphaNum a || a == '_' || a == '\'') rest && not (elem n (T.words "val fun and datatype type of let in end case fn if then else true false div mod andalso orelse structure struct open signature sig functor _"))
+  Nothing -> False
 
 par :: Parser a -> Parser a
 par = between (sym "(") (sym ")")
@@ -56,7 +65,13 @@ chainr1 :: Parser a -> Parser (a -> a -> a) -> Parser a
 chainr1 item op = makeExprParser item [[InfixR op]]
 
 param :: Parser Name
-param = sym "'" *> name
+param = sym "'" *> shortName
+
+shortName :: Parser Name
+shortName = do
+  n <- name
+  guard (not (T.any (== '.') n))
+  pure n
 
 ty :: Parser Ty
 ty = chainr1 productTy ((\a b -> Named "->" [a, b]) <$ sym "->")
@@ -93,7 +108,7 @@ atomP = choice [Wild <$ kw "_", LitP <$> literal, par (collapse tuple <$> comma 
     tuple [] = LitP U
     tuple xs = TupleP xs
     classify n
-      | n == "nil" || maybe False (isUpper . fst) (T.uncons n) = ConP n []
+      | T.any (== '.') n || n == "nil" || maybe False (isUpper . fst) (T.uncons n) = ConP n []
       | otherwise = Bind n
 
 conditional :: Expr -> Expr -> Expr -> Expr
@@ -118,7 +133,7 @@ expr = do
     term =
       choice
         [ kw "if" *> (conditional <$> expr <*> (kw "then" *> expr) <*> (kw "else" *> expr)),
-          kw "let" *> (Local <$> many decl <*> (kw "in" *> sequenceE <* kw "end")),
+          kw "let" *> (Local <$> many coreDecl <*> (kw "in" *> sequenceE <* kw "end")),
           kw "fn" *> (lambda <$> arms),
           kw "case" *> (Match <$> expr <*> (kw "of" *> arms)),
           foldl App <$> atom <*> many atom
@@ -134,17 +149,39 @@ sequenceE :: Parser Expr
 sequenceE = chainr1 expr ((\a b -> Local [Val Wild a] b) <$ sym ";")
 
 decl :: Parser Decl
-decl = choice [kw "val" *> value, kw "fun" *> (Fun <$> sepBy1 function (kw "and")), kw "datatype" *> (Data <$> sepBy1 datatype (kw "and")), kw "type" *> (Alias <$> params <*> name <*> (sym "=" *> ty))] <* optional (sym ";")
+decl = choice [kw "signature" *> (Signature <$> shortName <*> (sym "=" *> signatureExpr)), kw "structure" *> structure, coreDecl] <* optional (sym ";")
   where
-    params = option [] (par (comma param) <|> (: []) <$> param)
-    datatype = (,,) <$> params <*> name <*> (sym "=" *> sepBy1 ((,) <$> name <*> optional (kw "of" *> ty)) (sym "|"))
+    structure = do
+      n <- shortName
+      before <- optional (sym ":" *> signatureExpr)
+      void (sym "=")
+      rhs <- (Right <$> (kw "struct" *> many decl <* kw "end")) <|> (Left <$> name)
+      after <- optional (sym ":" *> signatureExpr)
+      guard (null before || null after)
+      pure (Structure n (before <|> after) rhs)
+
+signatureExpr :: Parser Sig
+signatureExpr = (NamedSig <$> shortName) <|> (Specs <$> (kw "sig" *> many (spec <* optional (sym ";")) <* kw "end"))
+  where
+    spec = choice [kw "datatype" *> (DataSpec <$> typeParameters <*> shortName <*> (sym "=" *> constructors)), kw "val" *> (ValueSpec <$> shortName <*> (sym ":" *> ty)), kw "type" *> (TypeSpec <$> typeParameters <*> shortName <*> optional (sym "=" *> ty)), kw "structure" *> (StructSpec <$> shortName <*> (sym ":" *> signatureExpr))]
+
+typeParameters :: Parser [Name]
+typeParameters = option [] (par (comma param) <|> (: []) <$> param)
+
+constructors :: Parser [(Name, Maybe Ty)]
+constructors = sepBy1 ((,) <$> shortName <*> optional (kw "of" *> ty)) (sym "|")
+
+coreDecl :: Parser Decl
+coreDecl = choice [kw "open" *> (Open <$> some name), kw "val" *> value, kw "fun" *> (Fun <$> sepBy1 function (kw "and")), kw "datatype" *> (Data <$> sepBy1 datatype (kw "and")), kw "type" *> (Alias <$> typeParameters <*> shortName <*> (sym "=" *> ty))] <* optional (sym ";")
+  where
+    datatype = (,,) <$> typeParameters <*> shortName <*> (sym "=" *> constructors)
     value = do
       p <- pat
       t <- optional (sym ":" *> ty)
       e <- sym "=" *> expr
       pure (Val p (maybe e (Ann e) t))
     function = do
-      n <- name
+      n <- shortName
       ps <- some atomP
       t <- optional (sym ":" *> ty)
       e <- sym "=" *> expr

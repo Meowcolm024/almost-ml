@@ -66,12 +66,12 @@ borrowedIds table (Function f ps body) = go roots body
     go bs (Join _ a b) = go bs a <> go bs b
     go bs _ = bs
 
-inferModes :: Options -> Program -> Modes
-inferModes opts fs
+inferModes :: Options -> Modes -> Program -> Modes
+inferModes opts imports fs
   | not (borrow opts) = initial True
   | otherwise = loop needs reusable
   where
-    initial owned = M.fromList [(f, map (const owned) ps) | Function f ps _ <- fs]
+    initial owned = imports <> M.fromList [(f, map (const owned) ps) | Function f ps _ <- fs]
     loop demand table =
       let inferred = M.fromList [(f, [S.member p used | p <- ps]) | fun@(Function f ps _) <- fs, let used = demand table fun]
           next = M.unionWith (zipWith (||)) table inferred
@@ -203,9 +203,12 @@ verify table (Function f ps body) = walk roots M.empty initial M.empty body
             Abort -> pure ()
 
 ownership :: Options -> Program -> Either String (Modes, Program)
-ownership opts fs = do
+ownership opts = ownershipWithImports opts M.empty
+
+ownershipWithImports :: Options -> Modes -> Program -> Either String (Modes, Program)
+ownershipWithImports opts imports fs = do
   let prepared = [Function f ps (prepare opts f b) | Function f ps b <- fs]
-      table = inferModes opts prepared
+      table = inferModes opts imports prepared
       result = map (insertRC table) prepared
   mapM_ (verify table) result
   pure (table, result)

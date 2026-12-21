@@ -5,7 +5,9 @@ import Control.Monad (filterM, forM, unless, void)
 import Criterion.Main (Benchmark, bench, bgroup, defaultMain, env, nfIO)
 import Data.List (sort)
 import Data.Text.IO qualified as T
+import Discovery (Search (..))
 import Lib (Allocator (..), compileC, frontend, nativeWithAllocator)
+import Modules qualified as Modules
 import System.Directory (copyFile, createDirectoryIfMissing, doesDirectoryExist, listDirectory)
 import System.Exit (ExitCode (..))
 import System.FilePath (dropExtension, replaceExtension, takeDirectory, takeExtension, takeFileName, (</>))
@@ -47,6 +49,8 @@ checked expected exe = do
     fail (exe ++ " produced " ++ show out ++ ", expected " ++ show expected)
   pure err
 
+data Compilation = Separate | WholeProgram
+
 workload :: FilePath -> FilePath -> Benchmark
 workload tmp file =
   env reference $ \expected ->
@@ -55,8 +59,9 @@ workload tmp file =
         target expected "lean" buildLean,
         target expected "mlton" buildMLton
       ]
-        ++ groupML expected "alml/malloc/" Malloc mallocConfigs
-        ++ groupML expected "alml/slab/" Slab sharedConfigs
+        ++ groupML expected Separate "alml/separate/slab/" Slab [("all", defaults)]
+        ++ groupML expected WholeProgram "alml/whole-program/malloc/" Malloc mallocConfigs
+        ++ groupML expected WholeProgram "alml/whole-program/slab/" Slab sharedConfigs
   where
     name = dropExtension file
     source = "bench" </> file
@@ -85,11 +90,17 @@ workload tmp file =
       program <- T.readFile source
       T.writeFile sml ("fun println s = print (s ^ \"\\n\")\n" <> program)
       callProcess "mlton" ["-default-type", "int64", "-output", exe, sml]
-    groupML expected prefix allocator configs =
-      [target expected label (buildML expected label allocator opts) | (mode, opts) <- configs, let label = prefix ++ mode]
-    buildML expected label allocator opts exe = do
-      core <- T.readFile source >>= frontend source >>= either fail pure
-      let compile stats path = nativeWithAllocator allocator opts stats core >>= either fail (compileC path False)
+    groupML expected compilation prefix allocator configs =
+      [ target expected label (buildML expected compilation label allocator opts)
+      | (mode, opts) <- configs,
+        let label = prefix ++ mode
+      ]
+    buildML expected compilation label allocator opts exe = do
+      let compile stats path = case compilation of
+            Separate -> void (Modules.build (Search [] Nothing) opts (Modules.Executable allocator stats False path) source)
+            WholeProgram -> do
+              core <- T.readFile source >>= frontend source >>= either fail pure
+              nativeWithAllocator allocator opts stats core >>= either fail (compileC path False)
           instrumented = exe ++ "-stats"
       compile True instrumented
       report <- checked expected instrumented

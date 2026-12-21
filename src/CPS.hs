@@ -8,12 +8,12 @@ import Data.IntSet qualified as S
 import Data.List (transpose)
 import Syntax
 
-data Options = Options {simplify :: Bool, inline :: Bool, borrow :: Bool, reuse :: Bool, analyzeArity :: Bool, directCalls :: Bool, elideRC :: Bool, branchReuse :: Bool} deriving (Show)
+data Options = Options {simplify :: Bool, inline :: Bool, borrow :: Bool, reuse :: Bool, analyzeArity :: Bool, directCalls :: Bool, elideRC :: Bool, branchReuse :: Bool, crossInline :: Bool, crossSpecialize :: Bool} deriving (Show)
 
 defaults :: Options
-defaults = Options True True True True True True True True
+defaults = Options True True True True True True True True True True
 
-data Action = Lit Lit | Build Int | Field Int | Builtin Name | Close Id | Direct Id | Enter | Rebuild Id Int deriving (Show, Eq)
+data Action = Lit Lit | Build Int | Field Int | Builtin Name | Global Name Int | Close Id | Direct Id | Enter | Rebuild Id Int deriving (Show, Eq)
 
 data Test = Tag Int | Equals Lit deriving (Show)
 
@@ -37,7 +37,7 @@ recordType (TC n []) x
       modify (\s -> s {immediates = S.insert x (immediates s)})
 recordType _ _ = pure ()
 
-data Place = LocalVar Id | Known Id [Id] Int
+data Place = LocalVar Id | Known Id [Id] Int | Imported Name Int
 
 type Scope = M.IntMap Place
 
@@ -55,6 +55,7 @@ place env i = M.findWithDefault (LocalVar i) i env
 inputs :: Place -> [Id]
 inputs (LocalVar i) = [i]
 inputs (Known _ xs _) = xs
+inputs Imported {} = []
 
 free :: Core -> S.IntSet
 free (Core _ t) = case t of
@@ -156,20 +157,25 @@ lower :: Options -> Core -> Program
 lower opts = snd . lowerWithImmediates opts
 
 lowerWithImmediates :: Options -> Core -> (S.IntSet, Program)
-lowerWithImmediates opts root =
+lowerWithImmediates opts = lowerWithImports opts M.empty
+
+lowerWithImports :: Options -> Scope -> Core -> (S.IntSet, Program)
+lowerWithImports opts imports root =
   let (program, st) = runState build (BuildState (-1) [] S.empty)
    in (if elideRC opts then immediates st else S.empty, program)
   where
     build = do
-      body <- compile M.empty root (pure . Return)
+      body <- compile imports root (pure . Return)
       fs <- gets functions
       let program = reachable (Function 0 [] (opt body) : fs)
-      if analyzeArity opts then specialize program else pure program
+      let external = M.fromList [(i, n) | Known i _ n <- M.elems imports]
+      if analyzeArity opts then specialize external program else pure program
     opt = if simplify opts then optimize else id
     compile :: Scope -> Core -> K -> BuildM Code
     compile env c@(Core resultType term) nextCode = case term of
       Ref i -> case place env i of
         LocalVar x -> k x
+        Imported unit index -> emit (Global unit index) [] k
         Known f caps _ -> emit (Close f) caps k
       Const l -> emit (Lit l) [] k
       Pack tag es -> args es (\xs -> emit (Build tag) xs k)
@@ -283,9 +289,9 @@ type Expansion = (Id, [Id])
 
 type Plans = M.IntMap [Maybe Expansion]
 
-specialize :: Program -> BuildM Program
-specialize fs = do
-  let arities = M.fromList [(f, length ps) | Function f ps _ <- fs]
+specialize :: M.IntMap Int -> Program -> BuildM Program
+specialize external fs = do
+  let arities = external <> M.fromList [(f, length ps) | Function f ps _ <- fs]
       local = map (rewriteCalls arities M.empty) fs
       -- Only change a signature when every caller is visible. Self calls
       -- forwarding the same parameter preserve any incoming closure shape.

@@ -7,10 +7,15 @@
 
 typedef uintptr_t V;
 _Static_assert(sizeof(V) == 8, "requires 64-bit pointers");
+typedef struct AlmlFn AlmlFn;
 typedef struct Obj {
   size_t rc, n, bytes;
-  int tag, fn;
-  struct Obj *next;
+  int tag;
+  // Closures need their target only while live.
+  union {
+    struct Obj *next;
+    const AlmlFn *fn;
+  };
   V fields[];
 } Obj;
 
@@ -37,7 +42,7 @@ V alml_divide(V x, V y, bool remainder);
 V alml_retain(V x);
 void alml_release(V x);
 Obj *alml_reset(V x, size_t n);
-V alml_make(Obj *token, int tag, int fn, size_t n, const V *xs);
+V alml_make(Obj *token, int tag, const AlmlFn *fn, size_t n, const V *xs);
 
 V alml_text(const char *s, size_t n);
 bool alml_same(V s, const char *b, size_t n);

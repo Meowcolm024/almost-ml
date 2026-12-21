@@ -10,15 +10,20 @@ import Data.List (isInfixOf)
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
+import Discovery qualified as D
 import GHC.IO.Handle (hDuplicate, hDuplicateTo)
 import Interpreter
 import Lib
+import Modules qualified as Mod
 import Ownership
 import Syntax
 import System.Directory
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
+import System.FilePath ((</>))
 import System.IO
+import System.IO.Error (tryIOError)
+import System.IO.Temp (withSystemTempDirectory)
 import System.Process
 
 assert :: Bool -> String -> IO ()
@@ -98,10 +103,134 @@ checkSeparate c = temporary $ \src -> temporary $ \unit -> temporary $ \out -> d
     (status, result, stats) <- readProcessWithExitCode out ["arg"] ""
     assert (status == ExitSuccess && (result, stats) == expected) (show (status, result, stats))
 
+checkModules :: IO ()
+checkModules = withSystemTempDirectory "alml-module-tests" $ \dir -> do
+  let src = dir </> "src"
+      objects = dir </> "objects"
+      client = dir </> "Client.sml"
+      output = dir </> "client"
+      search p = D.Search [p] Nothing
+      checkError input = do
+        result <- frontend client input
+        assert (isLeft result) ("accepted " ++ show input)
+  -- Only inc can be inlined. Only repeat needs a private specialization.
+  let configurations = [defaults, defaults {crossInline = False}, defaults {crossSpecialize = False}, defaults {crossInline = False, crossSpecialize = False}]
+  (defs, _) <- D.readProgram "Ops.ml" "fun inc x = x+1 fun repeat f n = if n=0 then 1 else f (repeat f (n-1))"
+  (caller, final) <- D.readProgram "main.sml" "val r = Ops.inc (Ops.repeat (fn x => x+2) 2) val n = r+1"
+  (iface, _, _) <- either fail pure (Mod.compileUnit defaults [] "Ops" defs Nothing)
+  forM_ configurations $ \opts -> do
+    (_, code, _) <- either fail pure (Mod.compileUnit opts [iface] "Main" caller (Just final))
+    let calls slot = T.isInfixOf (" = alml_mod_Ops_call_" <> slot <> "(") code
+    assert (calls "0" == not (crossInline opts)) ("unexpected inc call with " ++ show opts)
+    assert (calls "1" == not (crossSpecialize opts)) ("unexpected repeat call with " ++ show opts)
+  createDirectory src
+  forM_
+    [ "signature BAD = sig val x:missing end",
+      "signature BAD = BAD",
+      "structure A : sig datatype t = C end = struct datatype t = C | D end",
+      "structure A : sig datatype t = C of int end = struct datatype t = C of string end",
+      "structure A = struct val x = A.x end",
+      "structure A = struct val x = B.x end structure B = struct val x=1 end",
+      "structure A = struct val x=1 end structure A = struct end A.x",
+      "structure A : sig end = struct val x=1 end A.x",
+      "structure A : sig type t = int end = struct type t=bool end",
+      "structure A : sig val x:int end = struct end",
+      "structure A : sig val f:'a -> 'a end = struct fun f x = x+1 end",
+      "structure A : sig val f:int -> int end = struct fun f x = x end A.f true",
+      "structure A :> sig end = struct end",
+      "structure A = struct datatype t = C end structure B = struct datatype t = C end val x : A.t = B.C"
+    ]
+    checkError
+  -- A visible initialization effect detects repeated inclusion at each
+  -- edge of the diamond. A nominal type checks sharing across interfaces.
+  basis <- T.readFile "library/Prelude.ml"
+  T.writeFile (src </> "Prelude.ml") (basis <> "\nval _ = print \"P\"\ndatatype token = Token of int\n")
+  T.writeFile (src </> "Base.ml") $
+    T.unlines
+      [ "signature API = sig type t datatype 'a box = Box of 'a val add:t -> t -> t val greet:string -> string val id:'a -> 'a end",
+        "structure Base : API = struct",
+        "  type t = int datatype 'a box = Box of 'a val _ = print \"B\" val prefix = \"he\" ^ \"y\"",
+        "  fun greet x = prefix ^ x fun add x y = x+y fun id x = x",
+        "end"
+      ]
+  T.writeFile (src </> "Left.ml") "structure Inner = Base val _ = print \"L\" fun f x = Base.greet x"
+  T.writeFile (src </> "Right.ml") "val n : token = Token (3 : Base.t) val _ = print \"R\""
+  let input =
+        T.unlines
+          [ "structure Alias : sig structure Inner : sig type t val add:t -> t -> t end end = Left",
+            "open Alias.Inner",
+            "val Prelude.Token n = Right.n",
+            "val Base.Box x = Base.Box (n : t)",
+            "val part = add x",
+            "val printInt = fn x => Prelude.printInt (x+1)",
+            "val _ = printInt (part (Base.add 4 5))",
+            "val _ = print (Left.f (Base.id \"!\"))",
+            "val _ = Prelude.printInt (hd (List.map (Base.add 2) [4,5]))"
+          ]
+  T.writeFile client input
+  whole <- frontendWith (search src) client input >>= either fail pure
+  let expected = "PBLR13hey!6"
+  actual <- capture (interpret [] whole)
+  assert (actual == expected) actual
+  (nativeOut, _) <- runNative defaults whole
+  assert (nativeOut == expected) nativeOut
+  let library file = Mod.build (search src) defaults (Mod.Library objects) (src </> file)
+  mapM_ library ["Left.ml", "Right.ml"]
+  forM_ ["Prelude.o", "Prelude.almi"] $ \file -> do
+    present <- doesFileExist (objects </> file)
+    assert present ("missing " ++ file)
+  forM_ configurations $ \opts -> do
+    let target = Mod.Executable Slab True False output
+    _ <- Mod.build (search objects) opts target client
+    (status, out, stats) <- readProcessWithExitCode output [] ""
+    assert (status == ExitSuccess && out == expected) (show (opts, status, out, stats))
+  let emitted = dir </> "emitted"
+      emitDirectory root = Mod.build (search root) defaults (Mod.EmitC Malloc True emitted) client
+  compiler <- fromMaybe "cc" <$> lookupEnv "CC"
+  let runEmitted = do
+        let command = (proc compiler ["-std=c11", "@inputs.rsp", "-o", output]) {cwd = Just emitted}
+        (compiled, _, errors) <- readCreateProcessWithExitCode command ""
+        assert (compiled == ExitSuccess) errors
+        (status, out, stats) <- readProcessWithExitCode output [] ""
+        assert (status == ExitSuccess && out == expected && "alloc=" `isInfixOf` stats) (show (out, stats))
+  createDirectory emitted
+  let existing = emitted </> "main.c"
+  writeFile existing "user file"
+  conflict <- tryIOError (emitDirectory src)
+  preserved <- readFile existing
+  assert (isLeft conflict && preserved == "user file") "overwrote an unrelated file"
+  removeFile existing
+  _ <- emitDirectory src
+  runEmitted
+  let checkPrelude artifact = do
+        artifacts <- lines <$> readFile (emitted </> "inputs.rsp")
+        assert (filter (isInfixOf "alml_mod_Prelude.") artifacts == [artifact]) (show artifacts)
+  checkPrelude "alml_mod_Prelude.c"
+  _ <- emitDirectory objects
+  runEmitted
+  checkPrelude "alml_mod_Prelude.o"
+  native defaults True whole >>= either fail (Mod.emitStandalone emitted)
+  runEmitted
+  _ <- emitDirectory src
+  runEmitted
+  let reject dirs = do
+        result <- tryIOError (Mod.build (search dirs) defaults Mod.CheckOnly client)
+        assert (isLeft result) "accepted invalid compiled module"
+  T.writeFile client "Right.println"
+  reject objects
+  T.writeFile client "Base.prefix"
+  reject objects
+  T.writeFile (src </> "A.ml") "val x = B.x"
+  T.writeFile (src </> "B.ml") "val x = A.x"
+  T.writeFile client "A.x"
+  reject src
+  checkError "A.x"
+
 main :: IO ()
 main = do
+  checkModules
   let parse = parseProgram "test"
-      baseline = Options False False False False False False False False
+      baseline = Options False False False False False False False False False False
       checked s = frontend "test" s >>= either fail pure
   case parse "(* (* nested *) *) 2+3*4" of
     Right (Local [] (Prim "+" [_, Prim "*" _])) -> pure ()
@@ -135,8 +264,8 @@ main = do
   optimized <- functionsOf defaults fib
   generic <- functionsOf defaults {directCalls = False} fib
   counted <- functionsOf defaults {elideRC = False} fib
-  assert (" = fn_" `T.isInfixOf` optimized && not ("run(" `T.isInfixOf` optimized) && noRC optimized) "recursive fast path"
-  assert ("run(" `T.isInfixOf` generic && noRC generic) "dispatcher fallback"
+  assert (" = fn_" `T.isInfixOf` optimized && not ("invoke(" `T.isInfixOf` optimized) && noRC optimized) "recursive fast path"
+  assert ("invoke(" `T.isInfixOf` generic && noRC generic) "dispatcher fallback"
   assert (not (noRC counted)) "disabled RC elimination"
   fields <- checked "fun get (b,c) = if b then ord c else 0 val _ = get (true,#\"a\")"
   projections <- functionsOf defaults {borrow = False} fields
@@ -144,8 +273,8 @@ main = do
   traversal <- checked "fun sum xs n = case xs of [] => n | x::ys => sum ys (n+x) val _ = sum [1,2,3] 0"
   traversalCode <- functionsOf defaults traversal
   fallback <- functionsOf defaults {directCalls = False} traversal
-  assert ("goto loop;" `T.isInfixOf` traversalCode && not ("run(" `T.isInfixOf` traversalCode)) "local self-tail jump"
-  assert (not ("goto loop;" `T.isInfixOf` fallback) && "run(" `T.isInfixOf` fallback) "tail dispatcher fallback"
+  assert ("goto loop;" `T.isInfixOf` traversalCode && not ("invoke(" `T.isInfixOf` traversalCode)) "local self-tail jump"
+  assert (not ("goto loop;" `T.isInfixOf` fallback) && "invoke(" `T.isInfixOf` fallback) "tail dispatcher fallback"
   (_, borrowedStats) <- runNative defaults traversal
   (_, ownedStats) <- runNative defaults {borrow = False} traversal
   assert ("retain=0 " `isInfixOf` borrowedStats && "retain=2 " `isInfixOf` ownedStats) (borrowedStats ++ ownedStats)

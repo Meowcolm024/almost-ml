@@ -98,7 +98,7 @@ Obj *alml_reset(V x, size_t n) {
   alml_release(x);
   return NULL;
 }
-V alml_make(Obj *token, int tag, int fn, size_t n, const V *xs) {
+V alml_make(Obj *token, int tag, const AlmlFn *fn, size_t n, const V *xs) {
   if (!n && tag >= 0)
     return num(tag);
   Obj *p = token ? token : allocate(n * sizeof(V));

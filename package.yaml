@@ -19,6 +19,8 @@ dependencies:
 - mtl
 - process
 - directory
+- filepath
+- temporary
 
 data-files:
 - runtime/runtime.h
@@ -27,7 +29,7 @@ data-files:
 - runtime/main.c
 - runtime/runtime.c
 - runtime/runtime-no-slab.c
-- runtime/basis.sml
+- library/*.ml
 
 ghc-options:
   - -Wall
@@ -89,5 +91,3 @@ benchmarks:
     dependencies:
     - almost-ml
     - criterion
-    - filepath
-    - temporary
