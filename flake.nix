@@ -48,6 +48,13 @@
             hPkgs.haskell-language-server
             hPkgs.cabal-gild
             hPkgs.ormolu
+
+            # Native benchmark runner and comparison compilers
+            pkgs.python3
+            pkgs.ocaml
+            pkgs.lean4
+            pkgs.mlton
+            pkgs.swift
           ];
 
           buildInputs = [ ];

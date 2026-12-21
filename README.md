@@ -48,7 +48,7 @@ enabled. Use `cabal exec alml -- --help` for all commands and
 `cabal exec alml -- compile --help` for optimization switches.
 
 See the [source library](runtime/basis.sml), [language and compiler design](docs/DESIGN.md),
-and [OCaml and Lean 4 benchmarks](bench/README.md).
+and [native benchmarks against OCaml, Lean 4, MLton and Swift](bench/README.md).
 
 ## References
 

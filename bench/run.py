@@ -1,4 +1,4 @@
-"""Run from the project root after cabal build. Requires ocamlopt, lean, leanc."""
+"""Run from the project root after cabal build. Requires ocamlopt, lean, leanc, mlton and swiftc."""
 import os
 from pathlib import Path
 import shutil
@@ -39,6 +39,16 @@ def benchmark(source, tmp):
     c = tmp / (name + ".c")
     subprocess.run(["lean", "-c", c, source.with_suffix(".lean")], check=True)
     subprocess.run(["leanc", "-O3", c, "-o", bins["lean"]], check=True)
+    bins["mlton"] = tmp / "mlton"
+    sml = tmp / source.name
+    # Use the same SML source with the one Almost ML basis helper it needs.
+    sml.write_text('fun println s = print (s ^ "\\n")\n' + source.read_text())
+    subprocess.run(["mlton", "-default-type", "int64", "-output", bins["mlton"], sml], check=True)
+    bins["swift"] = tmp / "swift"
+    main = tmp / "main.swift"
+    shutil.copyfile(source.with_suffix(".swift"), main)
+    subprocess.run(["swiftc", "-O", "-whole-module-optimization", main,
+                    Path("bench/List.swift"), "-o", bins["swift"]], check=True)
     expected = run(bins["ocaml"]).stdout
     print("  result", expected.strip())
     for config, exe in instrumented.items():
