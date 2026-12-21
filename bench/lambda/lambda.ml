@@ -45,4 +45,4 @@ let rec digest t h = match t with
 
 let rec run n h =
   if n=0 then h else run (n-1) (digest (eval 12 (generate 8 0 n)) h)
-let () = Printf.printf "%d\n" (run 1000 0)
+let () = Printf.printf "%d\n" (run 4000 0)

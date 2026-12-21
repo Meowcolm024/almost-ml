@@ -21,7 +21,7 @@ fun eval e = case e of
   | Sub (a,b) => eval a - eval b
   | Ifz (c,t,f) => if eval c = 0 then eval t else eval f
 
-val result = eval (generate 15 3)
+val result = eval (generate 17 3)
 (* Match the other benchmarks' minus sign even at depths with negative results. *)
 val _ = if result < 0 then println ("-" ^ Int.toString (~result))
         else println (Int.toString result)

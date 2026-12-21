@@ -13,4 +13,4 @@ partial def loop (n : Int64) (xs : List Int64) (acc : Int64) : Int64 :=
     let f := add xs.head!
     loop (n-1) ys (f ys.head! + acc)
 
-def main : IO Unit := IO.println (loop 500000 (build 10000 []) 0)
+def main : IO Unit := IO.println (loop 16000000 (build 10000 []) 0)

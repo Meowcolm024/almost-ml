@@ -4,4 +4,4 @@ let rec build d n = if d=0 then Leaf n
 let rec bump = function Leaf n -> Leaf (n+1)
   | Fork (l,r) -> Fork (bump l, bump r)
 let rec sum = function Leaf n -> n | Fork (l,r) -> sum l + sum r
-let () = Printf.printf "%d\n" (sum (bump (build 17 0)))
+let () = Printf.printf "%d\n" (sum (bump (build 19 0)))

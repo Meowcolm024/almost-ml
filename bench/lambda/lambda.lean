@@ -64,4 +64,4 @@ def digest (t : Term) (h : Int64) : Int64 :=
 partial def run (n h : Int64) : Int64 :=
   if n == 0 then h else run (n-1) (digest (eval 12 (generate 8 0 n)) h)
 
-def main : IO Unit := IO.println (run 1000 0)
+def main : IO Unit := IO.println (run 4000 0)

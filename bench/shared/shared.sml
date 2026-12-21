@@ -6,4 +6,4 @@ fun loop n xs acc =
     let val ys = update xs
         val f = add (hd xs)
     in loop (n-1) ys (f (hd ys) + acc) end
-val _ = println (Int.toString (loop 500000 (build 10000 []) 0))
+val _ = println (Int.toString (loop 16000000 (build 10000 []) 0))

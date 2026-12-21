@@ -89,7 +89,11 @@ the caller release the parent after projection, so an otherwise unique
 child can be reused. A second fixed point adds parameters consumed by
 returns, jumps, stores and calls.
 True denotes ownership. Unknown calls and trampoline transfers take owned
-arguments. Projections borrow their source and return a retained field.
+arguments. A field projected from a borrowed argument stays borrowed,
+including through nested projections. The caller keeps the original
+owner alive. An owned use, such as returning the field or storing it in
+a constructor, gets an explicit `Inc`. Fields of owned parents get an
+immediate `Inc` before the parent can be released or reset.
 A backward live-set analysis moves the last reference, retains duplicates
 and releases unused values on each branch. If a call borrows and consumes
 the same variable, the compiler preserves the borrowed reference throughout
@@ -104,9 +108,29 @@ including projection retains and cleanup of borrowed dispatcher arguments.
 Polymorphic values keep the generic checks. The logical ownership operations
 remain visible in `dump-rc`. Use `--no-elide-rc` to emit them all.
 
-`Backend` combines the lowered functions with `runtime/runtime.c` by default.
-With `--no-slab`, `compile` and `emit-c` select `runtime/runtime-no-slab.c`,
-which uses malloc and free for every managed object.
+### Runtime and generated code
+
+`runtime/runtime.h` defines the value layout, inline accessors and the
+`alml_*` interface. `runtime/lib.c` owns reference counting, constructor
+reuse, primitives, process arguments and optional statistics. It links
+with one allocator, either `runtime/runtime.c` for slabs or
+`runtime/runtime-no-slab.c` for malloc. `runtime/main.c` initializes the
+library, calls `alml_entry`, releases its result and shuts down the heap.
+
+`Backend` emits one C translation unit. Its only external definition is
+`alml_entry`. The generated code sets `ALML_SLOTS` before including
+`runtime/program.h`, which supplies the frame and closure application
+helpers. The arity table, dispatcher and lifted functions have internal
+linkage. The library can therefore be compiled without knowing the
+program's maximum arity. Function IDs in closures still refer to a single
+program's dispatcher.
+
+`emit-unit` exposes this boundary for [separate linking](../README.md#link-the-runtime-separately).
+`emit-c` and `compile` bundle the same sources into a standalone unit,
+selecting the allocator with `--no-slab` and statistics with `--stats`.
+
+### Values and allocation
+
 A value is a 64-bit uintptr_t. Odd words hold immediates, including
 nullary constructor tags. Aligned pointers identify objects with a count,
 field count, allocation size, tag, function ID and work-list link. Tuple
@@ -133,14 +157,22 @@ and keep padding and unused slab capacity out of managed heap counters.
 
 A frame holds the target ID and slots for the largest lifted arity.
 Functions return one owned value or zero to bounce through the dispatcher.
-Indirect calls and tail calls enter with all slots owned. The dispatcher
+Direct self-tail calls become local `Loop` jumps. The generated C saves
+the new arguments in temporaries before updating parameters, so arguments
+can swap places. A loop can carry a borrowed parameter or its descendants
+in a borrowed slot. If any back edge supplies a value without that
+protection, mode inference makes the destination owned. The verifier checks
+these lifetimes and accounts for every owned argument on each back edge.
+Use `--no-borrow` to keep local jumps with all arguments owned.
+
+Indirect calls and nonlocal tail transfers enter with all slots owned. The dispatcher
 keeps borrowed slots alive and releases those references after each such
 step. A known non-tail call passes borrowed slots directly from its caller.
-When the target has no tail transfers, a known non-tail call invokes
+When the target has no nonlocal tail transfers, a known non-tail call invokes
 its C function with individual value arguments. The dispatcher can still
 invoke that function for indirect or tail calls. Functions that can return
 the zero sentinel keep the frame convention. Use `--no-direct` to force
-the frame convention everywhere. Allocation counters cover
+the frame convention everywhere, including self-tail transfers. Allocation counters cover
 managed objects including headers, excluding allocator overhead, IO buffers,
 native stack frames and compiler data. Profiling is optional.
 

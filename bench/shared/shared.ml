@@ -6,4 +6,4 @@ let rec loop n xs acc =
     let ys = update xs in
     let f = add (List.hd xs) in
     loop (n-1) ys (f (List.hd ys) + acc)
-let () = Printf.printf "%d\n" (loop 500000 (build 10000 []) 0)
+let () = Printf.printf "%d\n" (loop 16000000 (build 10000 []) 0)

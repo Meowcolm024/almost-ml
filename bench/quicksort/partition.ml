@@ -18,4 +18,4 @@ let rec sort xs acc =
 
 let rec checksum xs h =
   match xs with [] -> h | x::ys -> checksum ys ((h*31+x) mod 1000000007)
-let () = Printf.printf "%d\n" (checksum (sort (generate 50000 1 []) []) 0)
+let () = Printf.printf "%d\n" (checksum (sort (generate 125000 1 []) []) 0)

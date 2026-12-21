@@ -21,4 +21,4 @@ def eval : Expr → Int64
   | .sub a b => eval a - eval b
   | .ifz c t f => if eval c == 0 then eval t else eval f
 
-def main : IO Unit := IO.println (eval (generate 15 3))
+def main : IO Unit := IO.println (eval (generate 17 3))

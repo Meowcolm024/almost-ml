@@ -10,7 +10,7 @@ import Options.Applicative qualified as O
 import Ownership
 import System.Exit (die)
 
-data Command = Check | Interpret [String] | DumpCore | DumpCPS Options | DumpRC Options | Emit Allocator Options Bool (Maybe FilePath) | Compile Allocator Options Bool FilePath Bool
+data Command = Check | Interpret [String] | DumpCore | DumpCPS Options | DumpRC Options | Emit Allocator Options Bool (Maybe FilePath) | EmitUnit Options (Maybe FilePath) | Compile Allocator Options Bool FilePath Bool
 
 passes :: O.Parser Options
 passes =
@@ -51,6 +51,7 @@ commands =
         sub "dump-cps" "Show lifted functions and continuations" (DumpCPS <$> passes),
         sub "dump-rc" "Show verified reference-counted code" (DumpRC <$> passes),
         sub "emit-c" "Write standalone C to a file or stdout" (Emit <$> allocator <*> passes <*> stats <*> O.optional output),
+        sub "emit-unit" "Write a C translation unit for linking with the runtime" (EmitUnit <$> passes <*> O.optional output),
         sub "compile" "Build an executable with CC" (Compile <$> allocator <*> passes <*> stats <*> (fromMaybe "a.out" <$> O.optional output) <*> O.switch (O.long "sanitize" <> O.help "Enable address and undefined behavior sanitizers"))
       ]
   where
@@ -71,4 +72,5 @@ main = do
     DumpCPS opts -> mapM_ print (lower opts c)
     DumpRC opts -> either die print (ownership opts (lower opts c))
     Emit allocator opts stats path' -> gen allocator opts stats >>= maybe T.putStr T.writeFile path'
+    EmitUnit opts path' -> either die (maybe T.putStr T.writeFile path') (nativeUnit opts c)
     Compile allocator opts stats output sanitize -> gen allocator opts stats >>= compileC output sanitize

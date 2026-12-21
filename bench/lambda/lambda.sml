@@ -50,4 +50,4 @@ fun digest t h = case t of
 
 fun run n h =
   if n=0 then h else run (n-1) (digest (eval 12 (generate 8 0 n)) h)
-val _ = println (Int.toString (run 1000 0))
+val _ = println (Int.toString (run 4000 0))

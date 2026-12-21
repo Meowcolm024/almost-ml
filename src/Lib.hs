@@ -6,6 +6,7 @@ import Control.Exception (bracket)
 import Core
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
+import Data.Text qualified as T
 import Data.Text.IO qualified as T
 import Ownership
 import Paths_almost_ml (getDataFileName)
@@ -28,14 +29,27 @@ data Allocator = Slab | Malloc
 native :: Options -> Bool -> Core -> IO (Either String Text)
 native = nativeWithAllocator Slab
 
+nativeUnit :: Options -> Core -> Either String Text
+nativeUnit opts c =
+  let (immediate, program) = lowerWithImmediates opts c
+   in generate (directCalls opts) immediate <$> ownership opts program
+
+allocatorSource :: Allocator -> FilePath
+allocatorSource Slab = "runtime/runtime.c"
+allocatorSource Malloc = "runtime/runtime-no-slab.c"
+
 nativeWithAllocator :: Allocator -> Options -> Bool -> Core -> IO (Either String Text)
 nativeWithAllocator allocator opts stats c = do
-  let path = case allocator of
-        Slab -> "runtime/runtime.c"
-        Malloc -> "runtime/runtime-no-slab.c"
-  rt <- getDataFileName path >>= T.readFile
-  let (immediate, program) = lowerWithImmediates opts c
-  pure (generate rt stats (directCalls opts) immediate <$> ownership opts program)
+  -- Bundle the same translation units for standalone C and whole-program
+  -- optimization. The common header appears once, before all its users.
+  let readSource path = getDataFileName path >>= T.readFile
+  sources <- mapM readSource ["runtime/runtime.h", allocatorSource allocator, "runtime/lib.c", "runtime/main.c"]
+  programHeader <- readSource "runtime/program.h"
+  let bundle unit =
+        let program = T.replace "#include \"program.h\"" programHeader unit
+            flags = ["#define ALML_STATS 1" | stats]
+         in T.replace "#include \"runtime.h\"" "" (T.unlines (flags ++ sources ++ [program]))
+  pure (bundle <$> nativeUnit opts c)
 
 compileC :: FilePath -> Bool -> Text -> IO ()
 compileC output sanitize src = do

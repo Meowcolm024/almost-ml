@@ -14,7 +14,7 @@ def sum (xs : List Int64) (acc : Int64) : Int64 :=
   | x::ys => sum ys (acc+x)
 
 def main : IO Unit := do
-  let xs := build 250000 []
+  let xs := build 1000000 []
   let ys := transform (add 3) xs []
   let zs := transform (add 4) ys []
   IO.println (sum zs 0)

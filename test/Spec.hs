@@ -66,6 +66,11 @@ examples =
     ("fun twice x = (x,x) val (a,b) = twice 3 val (s,t) = twice \"ab\" val _ = if a=b then print (s^t) else print s", "abab"),
     ("fun fib n = if n<2 then n else fib (n-1) + fib (n-2) val _ = printInt (fib 12)", "144"),
     ("fun loop 0 = 1 | loop n = n * loop (n-1) val _ = printInt (loop 5)", "120"),
+    ("fun swap n a b = if n=0 then a ^ b else swap (n-1) b a val _ = print (swap 11 \"a\" \"b\")", "ba"),
+    ("fun finish x = x ^ \"!\" fun mixed n a b = if n=0 then finish a else mixed (n-1) b a val _ = print (mixed 5 \"a\" \"b\")", "b!"),
+    ("fun dup n a b = if n=0 then a ^ b else dup (n-1) b b val _ = print (dup 3 \"x\" \"y\")", "yy"),
+    ("fun nested ((x::_)::_) = x val s = nested [[\"escaped\"]] val _ = print s", "escaped"),
+    ("fun walk xs n = case xs of [] => n | ys::rest => walk rest (size (hd ys)+n) val _ = printInt (walk [[\"ab\"],[\"c\"]] 0)", "3"),
     -- The trailing NUL puts these strings on opposite sides of the slab cutoff.
     ("fun grow n s = if n=0 then s else grow (n-1) (s ^ \"a\") val s = grow 255 \"\" val _ = printInt (size s) val _ = print (s ^ \"b\")", "255" ++ replicate 255 'a' ++ "b")
   ]
@@ -79,6 +84,19 @@ runNative opts c = temporary $ \src -> temporary $ \out -> do
   (status, result, stats) <- readProcessWithExitCode out ["arg"] ""
   assert (status == ExitSuccess) (show status ++ stats)
   pure (result, stats)
+
+-- The same generated object must work with either allocator. Only the
+-- library knows whether statistics are enabled.
+checkSeparate :: Core -> IO ()
+checkSeparate c = temporary $ \src -> temporary $ \unit -> temporary $ \out -> do
+  either fail (T.writeFile src) (nativeUnit defaults c)
+  cc <- fromMaybe "cc" <$> lookupEnv "CC"
+  callProcess cc ["-std=c11", "-Iruntime", "-x", "c", "-c", src, "-o", unit]
+  expected <- runNative defaults c
+  forM_ [Slab, Malloc] $ \allocator -> do
+    callProcess cc ["-std=c11", "-DALML_STATS=1", unit, "runtime/main.c", "runtime/lib.c", allocatorSource allocator, "-o", out]
+    (status, result, stats) <- readProcessWithExitCode out ["arg"] ""
+    assert (status == ExitSuccess && (result, stats) == expected) (show (status, result, stats))
 
 main :: IO ()
 main = do
@@ -97,12 +115,19 @@ main = do
   invalid (Reset 1 1 (Let 2 (Lit U) [] (Return 2)))
   invalid (Let 2 (Rebuild 1 0) [1] (Return 2))
   invalid (Tail (Direct 0) [])
+  invalid (Loop [])
+  invalid (Let 2 (Field 0) [1] (Dec 1 (Return 2)))
+  let invalidBorrow b = assert (isLeft (verify (M.singleton 0 [False]) (Function 0 [1] b))) "invalid borrow accepted"
+  invalidBorrow (Let 2 (Field 0) [1] (Return 2))
+  invalidBorrow (Let 2 (Build 1) [] (Dec 2 (Loop [2])))
   invalid (Let 2 (Close 0) [1] (Return 2))
   -- Check emitted operations, since runtime counters ignore tagged values.
   fib <- checked "fun fib n = if n<2 then n else fib (n-1) + fib (n-2) val _ = fib 8"
   slab <- native defaults False fib >>= either fail pure
   malloc <- nativeWithAllocator Malloc defaults False fib >>= either fail pure
   assert ("take_slot(" `T.isInfixOf` slab && not ("take_slot(" `T.isInfixOf` malloc)) "allocator selection"
+  linked <- checked "fun repeat f x = f (f x) fun add a b = a ^ b val _ = print (repeat (add \"!\") (hd (CommandLine.arguments ())))"
+  checkSeparate linked
   let functionsOf opts c = do
         src <- native opts False c >>= either fail pure
         pure (fst (T.breakOn "static V run(Frame *frame,bool owned) {" (snd (T.breakOn "static V fn_" src))))
@@ -114,8 +139,16 @@ main = do
   assert ("run(" `T.isInfixOf` generic && noRC generic) "dispatcher fallback"
   assert (not (noRC counted)) "disabled RC elimination"
   fields <- checked "fun get (b,c) = if b then ord c else 0 val _ = get (true,#\"a\")"
-  projections <- functionsOf defaults fields
-  assert ("field(" `T.isInfixOf` projections && not ("retain(field(" `T.isInfixOf` projections)) "immediate projections"
+  projections <- functionsOf defaults {borrow = False} fields
+  assert ("field(" `T.isInfixOf` projections && not ("retain(" `T.isInfixOf` projections)) "immediate projections"
+  traversal <- checked "fun sum xs n = case xs of [] => n | x::ys => sum ys (n+x) val _ = sum [1,2,3] 0"
+  traversalCode <- functionsOf defaults traversal
+  fallback <- functionsOf defaults {directCalls = False} traversal
+  assert ("goto loop;" `T.isInfixOf` traversalCode && not ("run(" `T.isInfixOf` traversalCode)) "local self-tail jump"
+  assert (not ("goto loop;" `T.isInfixOf` fallback) && "run(" `T.isInfixOf` fallback) "tail dispatcher fallback"
+  (_, borrowedStats) <- runNative defaults traversal
+  (_, ownedStats) <- runNative defaults {borrow = False} traversal
+  assert ("retain=0 " `isInfixOf` borrowedStats && "retain=2 " `isInfixOf` ownedStats) (borrowedStats ++ ownedStats)
   -- Two dead parents rebuild in different arms, the third arm returns
   -- the original list, and keeping an alias forces a fallback allocation.
   -- The caller must release the outer cons before change sees its child.

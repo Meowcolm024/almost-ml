@@ -21,6 +21,10 @@ dependencies:
 - directory
 
 data-files:
+- runtime/runtime.h
+- runtime/program.h
+- runtime/lib.c
+- runtime/main.c
 - runtime/runtime.c
 - runtime/runtime-no-slab.c
 - runtime/basis.sml

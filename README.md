@@ -41,13 +41,32 @@ cabal exec alml -- compile bench/fib/fib.sml --stats -o fib
 ./fib
 ```
 
-The example prints `2178309`. Memory statistics go to stderr. Set `CC` to
+The example prints `5702887`. Memory statistics go to stderr. Set `CC` to
 choose a C compiler. Native compilation uses `-O3`. The `-O0` option on
 `alml compile` disables optional ML passes while keeping C optimization
 enabled. Both `compile` and `emit-c` use slab allocation by default,
 including at `-O0`. Pass `--no-slab` to use `malloc` and `free` for each
 managed object. Use `cabal exec alml -- --help` for all commands and
 `cabal exec alml -- compile --help` for optimization switches.
+
+## Link the runtime separately
+
+`emit-unit` writes C that includes `program.h` and exports `alml_entry`.
+From the project root, build the runtime once and link it with the program.
+
+```sh
+cc -std=c11 -O3 -c runtime/lib.c runtime/runtime.c runtime/main.c
+ar rcs libalml.a lib.o runtime.o
+cabal exec alml -- emit-unit bench/fib/fib.sml -o fib.c
+cc -std=c11 -O3 -Iruntime -c fib.c
+cc main.o fib.o libalml.a -o fib
+./fib
+```
+
+For heap statistics, compile `lib.c` with `-DALML_STATS=1`. To use malloc,
+replace `runtime.c` with `runtime-no-slab.c` and build a separate archive
+with `lib.o` and `runtime-no-slab.o`. The same program object works with
+either allocator. Each executable currently links one generated ML program.
 
 See the [source library](runtime/basis.sml), [language and compiler design](docs/DESIGN.md),
 and [native benchmarks against OCaml, Lean 4 and MLton](bench/README.md).

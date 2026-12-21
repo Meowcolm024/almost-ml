@@ -18,4 +18,4 @@ fun sort xs acc =
 
 fun checksum xs h =
   case xs of [] => h | x::ys => checksum ys ((h*31+x) mod 1000000007)
-val _ = println (Int.toString (checksum (sort (generate 50000 1 []) []) 0))
+val _ = println (Int.toString (checksum (sort (generate 125000 1 []) []) 0))

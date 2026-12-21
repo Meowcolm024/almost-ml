@@ -19,7 +19,7 @@ data Test = Tag Int | Equals Lit deriving (Show)
 
 type Guard = [([Int], Test)]
 
-data Code = Let Id Action [Id] Code | Branch Id Guard Code Code | Join Id Code Code | Jump Id Id S.IntSet | Return Id | Tail Action [Id] | Abort | Inc Id Code | Dec Id Code | Reset Id Int Code deriving (Show)
+data Code = Let Id Action [Id] Code | Branch Id Guard Code Code | Join Id Code Code | Jump Id Id S.IntSet | Return Id | Tail Action [Id] | Loop [Id] | Abort | Inc Id Code | Dec Id Code | Reset Id Int Code deriving (Show)
 
 data Function = Function Id [Id] Code deriving (Show)
 
@@ -80,6 +80,7 @@ live = \case
   Jump _ x xs -> S.insert x xs
   Return i -> S.singleton i
   Tail _ xs -> S.fromList xs
+  Loop xs -> S.fromList xs
   Abort -> S.empty
   Inc i b -> S.insert i (live b)
   Dec i b -> S.insert i (live b)

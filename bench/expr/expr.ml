@@ -18,4 +18,4 @@ let rec eval = function
   | Sub (a,b) -> eval a - eval b
   | Ifz (c,t,f) -> if eval c = 0 then eval t else eval f
 
-let () = Printf.printf "%d\n" (eval (generate 15 3))
+let () = Printf.printf "%d\n" (eval (generate 17 3))

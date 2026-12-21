@@ -21,4 +21,4 @@ def checksum (xs : List Int64) (h : Int64) : Int64 :=
   | [] => h
   | x::ys => checksum ys ((h*31+x) % 1000000007)
 
-def main : IO Unit := IO.println (checksum (sort (generate 50000 1 []) []) 0)
+def main : IO Unit := IO.println (checksum (sort (generate 125000 1 []) []) 0)

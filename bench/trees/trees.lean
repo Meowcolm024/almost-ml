@@ -15,4 +15,4 @@ def sum : Tree → Int64
   | .leaf n => n
   | .fork l r => sum l + sum r
 
-def main : IO Unit := IO.println (sum (bump (build 17 0)))
+def main : IO Unit := IO.println (sum (bump (build 19 0)))
