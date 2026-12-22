@@ -9,7 +9,8 @@ use the same inputs within a row.
 
 Mean wall time in milliseconds on Apple Silicon, macOS arm64. Lower is
 faster. **Bold** marks the lowest mean in each row. Both Almost ML
-columns use all optimizations, slab allocation and Clang 21.1.8 `-O3`.
+columns use all ML optimizations, slab allocation and Clang 21.1.8 `-O3`
+without link-time optimization (LTO).
 **Separate** is the default. It compiles Prelude and the client into
 separate objects. **Whole** uses `--whole-program` to combine all sources,
 including the runtime, into a single C translation unit. OCaml 5.5.2 uses
@@ -18,25 +19,46 @@ including the runtime, into a single C translation unit. OCaml 5.5.2 uses
 
 | Workload | ALML separate | ALML whole | OCaml | Lean 4 | MLton | Output |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Fibonacci 34 | 14.14 | **14.03** | 14.73 | 18.18 | 31.14 | 5702887 |
-| Tail Fibonacci | 24.73 | 19.13 | 18.24 | 18.56 | **17.26** | 416450835 |
-| Quicksort, partition | 28.46 | 17.33 | 35.84 | 28.15 | **15.31** | 167484844 |
-| Quicksort, two filters | 58.47 | 35.90 | 46.15 | 47.00 | **20.76** | 167484844 |
-| Lists | 22.62 | **12.59** | 50.66 | 44.95 | 19.84 | 500007500000 |
-| Expressions | 35.40 | 24.99 | 54.09 | **23.05** | 35.87 | 335 |
-| Lambda calculus | 43.95 | 32.22 | **12.73** | 40.65 | 17.31 | 102328462 |
-| Trees | 19.74 | **14.04** | 38.69 | 17.67 | 23.04 | 137439215616 |
-| Shared updates | 128.99 | 65.55 | 37.71 | 189.08 | **13.35** | 256000032000000 |
+| Fibonacci 34 | 13.83 | **13.70** | 14.73 | 18.18 | 31.14 | 5702887 |
+| Tail Fibonacci | 24.37 | 18.56 | 18.24 | 18.56 | **17.26** | 416450835 |
+| Quicksort, partition | 25.99 | 17.17 | 35.84 | 28.15 | **15.31** | 167484844 |
+| Quicksort, two filters | 61.89 | 35.87 | 46.15 | 47.00 | **20.76** | 167484844 |
+| Lists | 22.18 | **12.33** | 50.66 | 44.95 | 19.84 | 500007500000 |
+| Expressions | 35.99 | 23.30 | 54.09 | **23.05** | 35.87 | 335 |
+| Lambda calculus | 44.33 | 31.50 | **12.73** | 40.65 | 17.31 | 102328462 |
+| Trees | 18.72 | **13.50** | 38.69 | 17.67 | 23.04 | 137439215616 |
+| Shared updates | 122.18 | 63.44 | 37.71 | 189.08 | **13.35** | 256000032000000 |
 
-This comparison measures the full effect of the compilation mode, including
-C optimization across the runtime boundary. For example, partition quicksort
-took 28.46 ms in separate mode and 17.33 ms in whole-program mode. The
-algorithm lives in one source file and calls Prelude only for output.
-The timing gap cannot be attributed to imported ML calls alone.
+## Link-time optimization with slab allocation
+
+Each column uses the same ML optimizations and reports mean milliseconds.
+**Default**, **ThinLTO** and **Full LTO** keep separate C units for the
+program, Prelude, initialization and runtime. Clang receives no LTO flag,
+`-flto=thin` or `-flto=full`, respectively. **Whole + full LTO** combines
+`--whole-program` with `-flto=full` on the single bundled C unit. Compare
+the two full LTO columns to see the effect of changing the compilation
+mode while holding the linker setting fixed.
+
+| Workload | Default | ThinLTO | Full LTO | Whole + full LTO |
+| --- | ---: | ---: | ---: | ---: |
+| Fibonacci 34 | 13.83 | 13.82 | 14.20 | **13.62** |
+| Tail Fibonacci | 24.37 | **18.90** | 19.03 | 19.00 |
+| Quicksort, partition | 25.99 | 17.18 | 16.00 | **15.96** |
+| Quicksort, two filters | 61.89 | 37.25 | 35.53 | **34.79** |
+| Lists | 22.18 | 13.02 | 11.66 | **11.11** |
+| Expressions | 35.99 | 24.57 | **24.14** | 24.39 |
+| Lambda calculus | 44.33 | 29.84 | **29.11** | 30.39 |
+| Trees | 18.72 | 13.42 | 13.12 | **12.83** |
+| Shared updates | 122.18 | 69.05 | 66.18 | **52.12** |
+
+Across the nine workloads, the median reduction in runtime relative to
+the default was 32.7% for ThinLTO and 34.3% for full LTO. These are medians
+of per-workload percentage changes. Small differences between modes
+can be noise in this short run.
 
 ## Almost ML by allocator
 
-All rows below use `--whole-program`. Each pair of columns compares the
+This table uses `--whole-program` without LTO. Each pair compares the
 [slab runtime](../runtime/runtime.c)
 with the [malloc runtime](../runtime/runtime-no-slab.c) on the same input
 and compiler settings. Times are mean milliseconds. **All** enables all
@@ -45,17 +67,17 @@ borrow inference. Small differences can be noise.
 
 | Workload | All malloc | All slab | No reuse malloc | No reuse slab | No borrow malloc | No borrow slab |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Fibonacci 34 | 14.29 | 14.03 | 14.30 | 14.02 | 14.08 | 14.03 |
-| Tail Fibonacci | 19.22 | 19.13 | 19.03 | 18.76 | 18.89 | 18.80 |
-| Quicksort, partition | 18.17 | 17.33 | 50.17 | 23.29 | 18.42 | 16.87 |
-| Quicksort, two filters | 70.99 | 35.90 | 70.03 | 35.87 | 71.36 | 38.48 |
-| Lists | 23.42 | 12.59 | 52.42 | 19.08 | 23.01 | 12.00 |
-| Expressions | 53.17 | 24.99 | 52.43 | 23.70 | 55.08 | 23.67 |
-| Lambda calculus | 63.08 | 32.22 | 63.90 | 29.70 | 60.52 | 30.83 |
-| Trees | 25.74 | 14.04 | 41.76 | 19.54 | 24.23 | 12.71 |
-| Shared updates | 217.77 | 65.55 | 201.99 | 48.17 | 236.41 | 84.65 |
+| Fibonacci 34 | 14.29 | 13.70 | 14.30 | 14.02 | 14.08 | 14.03 |
+| Tail Fibonacci | 19.22 | 18.56 | 19.03 | 18.76 | 18.89 | 18.80 |
+| Quicksort, partition | 18.17 | 17.17 | 50.17 | 23.29 | 18.42 | 16.87 |
+| Quicksort, two filters | 70.99 | 35.87 | 70.03 | 35.87 | 71.36 | 38.48 |
+| Lists | 23.42 | 12.33 | 52.42 | 19.08 | 23.01 | 12.00 |
+| Expressions | 53.17 | 23.30 | 52.43 | 23.70 | 55.08 | 23.67 |
+| Lambda calculus | 63.08 | 31.50 | 63.90 | 29.70 | 60.52 | 30.83 |
+| Trees | 25.74 | 13.50 | 41.76 | 19.54 | 24.23 | 12.71 |
+| Shared updates | 217.77 | 63.44 | 201.99 | 48.17 | 236.41 | 84.65 |
 
-Partition quicksort took 17.33 ms with constructor reuse and
+Partition quicksort took 17.17 ms with constructor reuse and
 23.29 ms without it on slabs. With malloc the corresponding means
 were 18.17 and 50.17 ms.
 
@@ -110,38 +132,40 @@ run `hpack` after installing the [build tools](../README.md#usage), and
 put `ocamlopt`, `lean`, `leanc` and `mlton` on PATH. Cabal resolves the
 benchmark dependencies.
 
-The suite has 153 cases across nine workloads. Each workload runs OCaml,
-Lean, MLton and 14 Almost ML configurations. Only `slab/all` runs both
-with and without `--whole-program`. The whole-program group includes ten
-malloc configurations and three slab configurations (`all`, `no-reuse` and
-`no-borrow`).
+The suite has 180 cases across nine workloads. Each workload runs OCaml,
+Lean, MLton and 17 Almost ML configurations. Four cases under
+`alml/slab/all/` compare LTO settings. The existing whole-program group
+runs without LTO and includes ten malloc and three slab configurations.
+Its `slab/all` case supplies the baseline for the allocator comparison.
+The LTO cases require Clang and a linker supporting both ThinLTO and full LTO.
 Use Criterion's name prefixes or patterns to select cases.
 Listing benchmarks does not compile the native programs.
 
 ```sh
 cabal bench native --benchmark-options="--list"
 cabal bench native --benchmark-options="quicksort/partition"
-cabal bench native --benchmark-options="-m pattern /slab/all"
+cabal bench native --benchmark-options="-m pattern /alml/slab/all/"
 cabal bench native --benchmark-options="-m pattern /alml/whole-program/malloc/"
 cabal bench native --benchmark-options="-m pattern /alml/whole-program/slab/"
 ```
 
 The tables above use a short run with Criterion 1.6.5.0. The times
 come from the CSV `Mean` column, converted from seconds to milliseconds.
-All 126 Almost ML cases were timed for this comparison. OCaml, Lean and
-MLton timings are from the previous benchmark run. Use the default time
-limit for longer measurements.
+The latest run measured all 45 slab/all cases, including the whole-program
+baseline without LTO. Other timings are from earlier runs. The following
+command reproduces the 45 cases. Use the default time limit for longer runs.
 
 ```sh
-cabal bench native --benchmark-options="-L 0.1 --csv results.csv -m pattern /alml/"
+cabal bench native --benchmark-options="-L 0.1 --csv results.csv -m pattern /slab/all"
 ```
 
 The runner discovers each `bench/*/*.sml` file and its matching `.ml`
 and `.lean` files. Each selected workload uses OCaml's output as its
 reference. MLton compiles a temporary copy of the same SML source with
 a definition of `println` and 64-bit integers for generator arithmetic
-and sums. Almost ML uses the same compiler library and C flags as
-`alml compile`, including the `CC` environment variable.
+and sums. The runner uses the compiler's C emission path and invokes
+`$CC` (default `cc`) with `-std=c11 -O3` and the selected LTO flag. One
+driver invocation compiles and links all inputs listed in `inputs.rsp`.
 
 Criterion setup builds the selected executables in a temporary directory,
 checks their output and reports Almost ML heap counters from separate
@@ -227,6 +251,7 @@ count live managed objects including headers and exclude slab padding
 and reserved capacity. Both allocators produced identical counters for
 all 27 pairs of matching whole-program configurations.
 
+LTO left the managed heap counters unchanged within each compilation mode.
 In all nine slab/all comparisons, separate compilation added 19 allocations,
 19 releases and 904 peak live bytes. These match the 18 exported Prelude
 closures and the tuple that holds them. Retains, successful reuses and

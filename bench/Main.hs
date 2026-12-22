@@ -4,11 +4,13 @@ import CPS (Options (..), defaults)
 import Control.Monad (filterM, forM, unless, void)
 import Criterion.Main (Benchmark, bench, bgroup, defaultMain, env, nfIO)
 import Data.List (sort)
+import Data.Maybe (fromMaybe)
 import Data.Text.IO qualified as T
 import Discovery (Search (..))
-import Lib (Allocator (..), compileC, frontend, nativeWithAllocator)
+import Lib (Allocator (..), frontend, nativeWithAllocator)
 import Modules qualified as Modules
 import System.Directory (copyFile, createDirectoryIfMissing, doesDirectoryExist, listDirectory)
+import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (dropExtension, replaceExtension, takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -51,6 +53,21 @@ checked expected exe = do
 
 data Compilation = Separate | WholeProgram
 
+data LTO = NoLTO | ThinLTO | FullLTO
+
+ltoFlags :: LTO -> [String]
+ltoFlags NoLTO = []
+ltoFlags ThinLTO = ["-flto=thin"]
+ltoFlags FullLTO = ["-flto=full"]
+
+slabAll :: [(String, Compilation, LTO)]
+slabAll =
+  [ ("default", Separate, NoLTO),
+    ("lto-thin", Separate, ThinLTO),
+    ("lto-full", Separate, FullLTO),
+    ("whole-program-lto-full", WholeProgram, FullLTO)
+  ]
+
 workload :: FilePath -> FilePath -> Benchmark
 workload tmp file =
   env reference $ \expected ->
@@ -59,9 +76,11 @@ workload tmp file =
         target expected "lean" buildLean,
         target expected "mlton" buildMLton
       ]
-        ++ groupML expected Separate "alml/separate/slab/" Slab [("all", defaults)]
-        ++ groupML expected WholeProgram "alml/whole-program/malloc/" Malloc mallocConfigs
-        ++ groupML expected WholeProgram "alml/whole-program/slab/" Slab sharedConfigs
+        ++ [ mlTarget expected ("alml/slab/all/" ++ label) compilation lto Slab defaults
+           | (label, compilation, lto) <- slabAll
+           ]
+        ++ groupML expected "alml/whole-program/malloc/" Malloc mallocConfigs
+        ++ groupML expected "alml/whole-program/slab/" Slab sharedConfigs
   where
     name = dropExtension file
     source = "bench" </> file
@@ -90,17 +109,21 @@ workload tmp file =
       program <- T.readFile source
       T.writeFile sml ("fun println s = print (s ^ \"\\n\")\n" <> program)
       callProcess "mlton" ["-default-type", "int64", "-output", exe, sml]
-    groupML expected compilation prefix allocator configs =
-      [ target expected label (buildML expected compilation label allocator opts)
-      | (mode, opts) <- configs,
-        let label = prefix ++ mode
-      ]
-    buildML expected compilation label allocator opts exe = do
-      let compile stats path = case compilation of
-            Separate -> void (Modules.build (Search [] Nothing) opts (Modules.Executable allocator stats False path) source)
-            WholeProgram -> do
-              core <- T.readFile source >>= frontend source >>= either fail pure
-              nativeWithAllocator allocator opts stats core >>= either fail (compileC path False)
+    groupML expected prefix allocator configs =
+      [mlTarget expected (prefix ++ mode) WholeProgram NoLTO allocator opts | (mode, opts) <- configs]
+    mlTarget expected label compilation lto allocator opts = target expected label $ \exe -> do
+      compiler <- fromMaybe "cc" <$> lookupEnv "CC"
+      let emitted = exe ++ "-c"
+          compile stats path = do
+            case compilation of
+              Separate -> void (Modules.build (Search [] Nothing) opts (Modules.EmitC allocator stats emitted) source)
+              WholeProgram -> do
+                core <- T.readFile source >>= frontend source >>= either fail pure
+                nativeWithAllocator allocator opts stats core >>= either fail (Modules.emitStandalone emitted)
+            -- Give the driver every C unit, including the runtime, so the
+            -- same LTO setting applies to compilation and the final link.
+            inputs <- lines <$> readFile (emitted </> "inputs.rsp")
+            callProcess compiler (["-std=c11", "-O3"] ++ ltoFlags lto ++ map (emitted </>) inputs ++ ["-o", path])
           instrumented = exe ++ "-stats"
       compile True instrumented
       report <- checked expected instrumented
