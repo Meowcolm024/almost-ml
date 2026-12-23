@@ -44,6 +44,7 @@
 
           nativeBuildInputs = [
             pkgs.stdenv.cc
+            pkgs.hyperfine
             pkgs.cabal-install
             pkgs.hpack
             hPkgs.haskell-language-server

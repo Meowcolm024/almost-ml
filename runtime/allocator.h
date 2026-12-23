@@ -1,3 +1,7 @@
+#ifndef ALML_ALLOCATOR_H
+#define ALML_ALLOCATOR_H
+
+// Private to lib.c. Payload sizes exclude the object header.
 #include "runtime.h"
 #include <stdlib.h>
 #include <string.h>
@@ -19,10 +23,10 @@ _Static_assert(sizeof(Slab) % _Alignof(Obj) == 0 &&
                    sizeof(V) % _Alignof(Obj) == 0,
                "unaligned slab slots");
 
-static size_t payload_words(size_t bytes) {
+static inline size_t payload_words(size_t bytes) {
   return (bytes + sizeof(V) - 1) / sizeof(V);
 }
-static Obj *take_slot(size_t bytes) {
+static inline Obj *take_slot(size_t bytes) {
   size_t words = payload_words(bytes);
   Pool *pool = &pools[words];
   if (pool->available) {
@@ -46,11 +50,11 @@ static Obj *take_slot(size_t bytes) {
   return p;
 }
 
-Obj *alml_alloc(size_t bytes) {
+static inline Obj *alml_alloc(size_t bytes) {
   return bytes <= MAX_PAYLOAD ? take_slot(bytes) : malloc(sizeof(Obj) + bytes);
 }
 
-void alml_recycle(Obj *p) {
+static inline void alml_recycle(Obj *p) {
   size_t bytes = p->bytes - sizeof(Obj);
   if (bytes > MAX_PAYLOAD) {
     free(p);
@@ -61,7 +65,7 @@ void alml_recycle(Obj *p) {
   pool->available = p;
 }
 
-void alml_free_heap(void) {
+static inline void alml_free_heap(void) {
   while (slabs) {
     Slab *s = slabs;
     slabs = s->prev;
@@ -69,3 +73,5 @@ void alml_free_heap(void) {
   }
   memset(pools, 0, sizeof pools);
 }
+
+#endif

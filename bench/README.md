@@ -8,26 +8,26 @@ use the same inputs within a row.
 ## Cross-language comparison
 
 Mean wall time in milliseconds on Apple Silicon, macOS arm64. Lower is
-faster. **Bold** marks the lowest mean in each row. Both Almost ML
+faster. **Bold** marks the lowest unrounded mean in each row. Both Almost ML
 columns use all ML optimizations, slab allocation and Clang 21.1.8 `-O3`
 without link-time optimization (LTO).
 **Separate** is the default. It compiles Prelude and the client into
 separate objects. **Whole** uses `--whole-program` to combine all sources,
 including the runtime, into a single C translation unit. OCaml 5.5.2 uses
 `ocamlopt -O3` and Lean 4.35.0 uses `leanc -O3`. MLton 20241230 uses
-`-default-type int64`.
+`-default-type int64`. Only Almost ML was retimed for the new runtime.
 
 | Workload | ALML separate | ALML whole | OCaml | Lean 4 | MLton | Output |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Fibonacci 34 | 13.83 | **13.70** | 14.73 | 18.18 | 31.14 | 5702887 |
-| Tail Fibonacci | 24.37 | 18.56 | 18.24 | 18.56 | **17.26** | 416450835 |
-| Quicksort, partition | 25.99 | 17.17 | 35.84 | 28.15 | **15.31** | 167484844 |
-| Quicksort, two filters | 61.89 | 35.87 | 46.15 | 47.00 | **20.76** | 167484844 |
-| Lists | 22.18 | **12.33** | 50.66 | 44.95 | 19.84 | 500007500000 |
-| Expressions | 35.99 | 23.30 | 54.09 | **23.05** | 35.87 | 335 |
-| Lambda calculus | 44.33 | 31.50 | **12.73** | 40.65 | 17.31 | 102328462 |
-| Trees | 18.72 | **13.50** | 38.69 | 17.67 | 23.04 | 137439215616 |
-| Shared updates | 122.18 | 63.44 | 37.71 | 189.08 | **13.35** | 256000032000000 |
+| Fibonacci 34 | 13.91 | **13.89** | 14.73 | 18.18 | 31.14 | 5702887 |
+| Tail Fibonacci | 23.78 | 19.14 | 18.24 | 18.56 | **17.26** | 416450835 |
+| Quicksort, partition | 17.24 | 16.98 | 35.84 | 28.15 | **15.31** | 167484844 |
+| Quicksort, two filters | 42.14 | 35.35 | 46.15 | 47.00 | **20.76** | 167484844 |
+| Lists | 14.65 | **12.43** | 50.66 | 44.95 | 19.84 | 500007500000 |
+| Expressions | 27.25 | **22.63** | 54.09 | 23.05 | 35.87 | 335 |
+| Lambda calculus | 35.47 | 31.26 | **12.73** | 40.65 | 17.31 | 102328462 |
+| Trees | 13.90 | **13.01** | 38.69 | 17.67 | 23.04 | 137439215616 |
+| Shared updates | 90.08 | 65.77 | 37.71 | 189.08 | **13.35** | 256000032000000 |
 
 ## Link-time optimization with slab allocation
 
@@ -41,45 +41,126 @@ mode while holding the linker setting fixed.
 
 | Workload | Default | ThinLTO | Full LTO | Whole + full LTO |
 | --- | ---: | ---: | ---: | ---: |
-| Fibonacci 34 | 13.83 | 13.82 | 14.20 | **13.62** |
-| Tail Fibonacci | 24.37 | **18.90** | 19.03 | 19.00 |
-| Quicksort, partition | 25.99 | 17.18 | 16.00 | **15.96** |
-| Quicksort, two filters | 61.89 | 37.25 | 35.53 | **34.79** |
-| Lists | 22.18 | 13.02 | 11.66 | **11.11** |
-| Expressions | 35.99 | 24.57 | **24.14** | 24.39 |
-| Lambda calculus | 44.33 | 29.84 | **29.11** | 30.39 |
-| Trees | 18.72 | 13.42 | 13.12 | **12.83** |
-| Shared updates | 122.18 | 69.05 | 66.18 | **52.12** |
+| Fibonacci 34 | **13.91** | 14.14 | 14.01 | 13.96 |
+| Tail Fibonacci | 23.78 | 19.05 | **18.53** | 18.73 |
+| Quicksort, partition | 17.24 | 17.30 | 15.94 | **15.89** |
+| Quicksort, two filters | 42.14 | 40.70 | 40.24 | **34.77** |
+| Lists | 14.65 | 13.18 | 11.46 | **11.09** |
+| Expressions | 27.25 | 22.00 | **21.91** | 23.24 |
+| Lambda calculus | 35.47 | **29.73** | 29.73 | 30.52 |
+| Trees | 13.90 | 13.31 | **12.69** | 12.73 |
+| Shared updates | 90.08 | 69.59 | 66.15 | **52.98** |
 
 Across the nine workloads, the median reduction in runtime relative to
-the default was 32.7% for ThinLTO and 34.3% for full LTO. These are medians
+the default was 10.0% for ThinLTO and 16.2% for full LTO. These are medians
 of per-workload percentage changes. Small differences between modes
 can be noise in this short run.
+
+## Inlining allocator helpers without LTO
+
+Moving `alml_alloc`, `alml_recycle` and `alml_free_heap` into private
+headers made little difference overall. Median slab runtime fell 0.5%.
+The whole-program control, where Clang already saw the allocator bodies,
+varied by a similar amount. The results do not establish a general speedup.
+
+The first two columns show mean milliseconds for separately compiled slab
+builds. **Before** links a separate allocator object. **After** includes
+the allocator in `lib.c` as `static inline` functions. Changes are relative
+to each configuration's own baseline. Negative values are faster.
+**Malloc** uses separate compilation with `--no-slab`. **Whole** uses slabs
+with `--whole-program`.
+
+| Workload | Slab before | Slab after | Slab change | Malloc change | Whole change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fibonacci 34 | 13.67 | 13.69 | +0.2% | +1.0% | -1.4% |
+| Tail Fibonacci | 23.96 | 23.97 | 0.0% | -1.0% | -0.9% |
+| Quicksort, partition | 26.10 | 25.86 | -0.9% | -2.4% | -1.3% |
+| Quicksort, two filters | 59.79 | 59.23 | -0.9% | +0.6% | +0.3% |
+| Lists | 22.05 | 21.96 | -0.4% | -1.9% | -1.5% |
+| Expressions | 33.60 | 33.37 | -0.7% | -2.9% | -1.0% |
+| Lambda calculus | 44.06 | 43.82 | -0.5% | +0.4% | -0.1% |
+| Trees | 18.46 | 18.86 | +2.1% | -2.1% | -0.3% |
+| Shared updates | 121.30 | 118.17 | -2.6% | 0.0% | -0.7% |
+| Median change | | | -0.5% | -1.0% | -0.9% |
+
+In the arm64 assembly for separately compiled `lib.c`, calls to all three
+allocator helpers disappeared.
+Clang also stopped inlining the larger internal `allocate` helper into
+`alml_make`. The generated ML code still calls the runtime across a
+translation unit boundary. Whole-program builds already inlined the
+allocator calls but previously emitted external definitions as well.
+
+These paired measurements use Hyperfine 2.0.0 from `nix develop` and
+Clang 21.1.8 on Apple Silicon. For each version, generate a fresh C directory
+with `emit-c -o DIR`, then run `cc -std=c11 -O3 -fno-lto @inputs.rsp -o run`
+in that directory. Check that outputs match. Run each pair in both orders
+and average the 30 measured runs per binary.
+
+```sh
+hyperfine -N -w 3 -r 15 ./before/run ./after/run
+hyperfine -N -w 3 -r 15 ./after/run ./before/run
+```
+
+## Inlining reference counting and constructors
+
+Across nine workloads, median elapsed time fell **6.0%** with inline
+reference counting alone, **16.7%** with inline `alml_make` alone and
+**24.3%** with both enabled. Full LTO still saved more time, especially
+for shared updates. Neither change had much effect on Fibonacci.
+
+Times are mean milliseconds for separate compilation with slabs and
+Clang 21.1.8 at `-O3` on arm64 macOS. **Before** and **Full LTO** use the
+runtime with private allocator headers, before moving RC and constructor
+code into `runtime.h`. Only the last column uses LTO. **Change** compares
+both optimizations with the no-LTO baseline.
+
+| Workload | Before | RC only | Make only | Both | Change | Full LTO |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fibonacci 34 | 13.87 | 13.90 | 13.81 | 13.83 | -0.3% | 13.70 |
+| Tail Fibonacci | 24.23 | 24.39 | 24.13 | 24.00 | -0.9% | 18.98 |
+| Quicksort, partition | 26.52 | 24.17 | 19.53 | 17.60 | -33.6% | 16.58 |
+| Quicksort, two filters | 59.75 | 49.51 | 51.10 | 42.00 | -29.7% | 36.49 |
+| Lists | 22.27 | 19.44 | 16.07 | 14.65 | -34.2% | 11.63 |
+| Expressions | 34.31 | 34.23 | 28.57 | 27.07 | -21.1% | 21.66 |
+| Lambda calculus | 44.39 | 41.71 | 37.75 | 35.34 | -20.4% | 29.55 |
+| Trees | 19.50 | 18.79 | 14.91 | 14.62 | -25.0% | 13.49 |
+| Shared updates | 118.86 | 109.04 | 90.10 | 89.93 | -24.3% | 63.89 |
+
+Hyperfine 2.0.0 ran each binary 12 times after two warmups, then repeated
+the measurements in reverse order (`-N -w 2 -r 12`). To isolate the changes
+when compiling emitted C, use `-DALML_NO_INLINE_MAKE` for RC only or
+`-DALML_NO_INLINE_RC` for constructors only. Both are enabled by default.
+All nine outputs and all `--stats` counters matched the baseline.
+
+In the lambda benchmark's `program.c`, Clang eliminated all 20 calls to
+`alml_make` and all 23 calls to `alml_retain`. Eight of the 28 release calls
+remained as calls to a local helper. Mean executed instructions fell from
+962 million to 753 million, compared with 591 million for full LTO.
 
 ## Almost ML by allocator
 
 This table uses `--whole-program` without LTO. Each pair compares the
-[slab runtime](../runtime/runtime.c)
-with the [malloc runtime](../runtime/runtime-no-slab.c) on the same input
+[slab runtime](../runtime/allocator.h)
+with the [malloc runtime](../runtime/allocator-no-slab.h) on the same input
 and compiler settings. Times are mean milliseconds. **All** enables all
 passes. **No reuse** disables constructor reuse, and **No borrow** disables
 borrow inference. Small differences can be noise.
 
 | Workload | All malloc | All slab | No reuse malloc | No reuse slab | No borrow malloc | No borrow slab |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Fibonacci 34 | 14.29 | 13.70 | 14.30 | 14.02 | 14.08 | 14.03 |
-| Tail Fibonacci | 19.22 | 18.56 | 19.03 | 18.76 | 18.89 | 18.80 |
-| Quicksort, partition | 18.17 | 17.17 | 50.17 | 23.29 | 18.42 | 16.87 |
-| Quicksort, two filters | 70.99 | 35.87 | 70.03 | 35.87 | 71.36 | 38.48 |
-| Lists | 23.42 | 12.33 | 52.42 | 19.08 | 23.01 | 12.00 |
-| Expressions | 53.17 | 23.30 | 52.43 | 23.70 | 55.08 | 23.67 |
-| Lambda calculus | 63.08 | 31.50 | 63.90 | 29.70 | 60.52 | 30.83 |
-| Trees | 25.74 | 13.50 | 41.76 | 19.54 | 24.23 | 12.71 |
-| Shared updates | 217.77 | 63.44 | 201.99 | 48.17 | 236.41 | 84.65 |
+| Fibonacci 34 | 14.67 | 13.89 | 14.31 | 13.91 | 13.91 | 14.02 |
+| Tail Fibonacci | 18.92 | 19.14 | 19.03 | 19.03 | 18.71 | 19.49 |
+| Quicksort, partition | 18.27 | 16.98 | 48.29 | 23.66 | 18.59 | 16.58 |
+| Quicksort, two filters | 68.98 | 35.35 | 69.90 | 37.23 | 70.20 | 37.08 |
+| Lists | 22.96 | 12.43 | 48.53 | 16.64 | 21.51 | 11.36 |
+| Expressions | 51.21 | 22.63 | 52.21 | 21.77 | 51.88 | 21.75 |
+| Lambda calculus | 61.75 | 31.26 | 64.20 | 29.40 | 58.87 | 30.03 |
+| Trees | 25.07 | 13.01 | 41.00 | 17.35 | 25.00 | 12.59 |
+| Shared updates | 212.22 | 65.77 | 199.71 | 47.58 | 233.44 | 84.56 |
 
-Partition quicksort took 17.17 ms with constructor reuse and
-23.29 ms without it on slabs. With malloc the corresponding means
-were 18.17 and 50.17 ms.
+Partition quicksort took 16.98 ms with constructor reuse and
+23.66 ms without it on slabs. With malloc the corresponding means
+were 18.27 and 48.29 ms.
 
 The list sum uses [borrowed projections and local self-tail jumps](../docs/DESIGN.md#ownership-and-the-c-abi).
 With all passes enabled the list workload recorded 1,999,998 retains.
@@ -93,28 +174,28 @@ in the same row. Times are mean milliseconds.
 
 | Workload | All | No branch reuse | No reuse | No borrow | No arity | No direct | No elide RC | No inline | No simplify | RC |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Fibonacci 34 | 14.29 | 14.25 | 14.30 | 14.08 | 13.97 | 29.29 | 16.92 | 14.02 | 14.53 | 14.87 |
-| Tail Fibonacci | 19.22 | 19.33 | 19.03 | 18.89 | 19.34 | 18.80 | 18.63 | 18.77 | 19.28 | 19.36 |
-| Quicksort, partition | 18.17 | 47.22 | 50.17 | 18.42 | 27.85 | 29.43 | 20.10 | 19.34 | 18.24 | 63.32 |
-| Quicksort, two filters | 70.99 | 70.54 | 70.03 | 71.36 | 69.20 | 84.51 | 68.66 | 70.71 | 70.49 | 71.46 |
-| Lists | 23.42 | 23.27 | 52.42 | 23.01 | 29.72 | 33.06 | 23.14 | 24.10 | 23.10 | 49.71 |
-| Expressions | 53.17 | 53.42 | 52.43 | 55.08 | 54.93 | 55.64 | 54.01 | 62.13 | 52.85 | 53.22 |
-| Lambda calculus | 63.08 | 62.12 | 63.90 | 60.52 | 77.09 | 78.57 | 62.40 | 73.20 | 62.56 | 61.92 |
-| Trees | 25.74 | 25.17 | 41.76 | 24.23 | 26.05 | 30.17 | 26.20 | 38.08 | 26.42 | 38.27 |
-| Shared updates | 217.77 | 217.79 | 201.99 | 236.41 | 696.63 | 336.86 | 237.71 | 222.26 | 217.74 | 224.25 |
+| Fibonacci 34 | 14.67 | 13.96 | 14.31 | 13.91 | 13.86 | 28.61 | 16.63 | 13.90 | 13.98 | 13.89 |
+| Tail Fibonacci | 18.92 | 18.84 | 19.03 | 18.71 | 19.23 | 18.37 | 18.39 | 19.05 | 18.65 | 18.97 |
+| Quicksort, partition | 18.27 | 47.27 | 48.29 | 18.59 | 27.55 | 27.22 | 20.17 | 19.89 | 19.41 | 57.31 |
+| Quicksort, two filters | 68.98 | 70.92 | 69.90 | 70.20 | 69.79 | 84.26 | 68.70 | 70.38 | 68.92 | 70.70 |
+| Lists | 22.96 | 22.29 | 48.53 | 21.51 | 28.00 | 31.44 | 22.43 | 22.71 | 22.53 | 45.51 |
+| Expressions | 51.21 | 52.34 | 52.21 | 51.88 | 50.62 | 54.42 | 51.99 | 59.68 | 51.60 | 52.27 |
+| Lambda calculus | 61.75 | 62.57 | 64.20 | 58.87 | 75.62 | 76.64 | 62.62 | 73.84 | 61.85 | 62.04 |
+| Trees | 25.07 | 25.24 | 41.00 | 25.00 | 25.09 | 28.19 | 24.96 | 34.88 | 24.48 | 36.79 |
+| Shared updates | 212.22 | 213.19 | 199.71 | 233.44 | 672.96 | 329.00 | 232.52 | 220.34 | 213.97 | 227.62 |
 
 The column names correspond to the compiler flags. For example,
 `--no-branch-reuse` keeps straight-line reuse, while `--no-reuse` disables
 all constructor reuse. **RC** disables both borrowing and reuse
 (`--no-borrow --no-reuse`) and leaves the other passes enabled.
 
-- **Partition quicksort** took 18.17 ms with branch reuse and 47.22 ms
+- **Partition quicksort** took 18.27 ms with branch reuse and 47.27 ms
   without it. Either predicate outcome can reuse the input cons cell.
   Allocations fell from 3,183,561 to 250,003, and peak live managed
   memory fell from 13,999,944 to 7,000,000 bytes.
-- **Shared updates** took 217.77 ms with arity specialization and 696.63 ms
+- **Shared updates** took 212.22 ms with arity specialization and 672.96 ms
   without it. Specialization removes two closure allocations per iteration.
-- **Recursive Fibonacci** took 14.29 ms with direct calls and 29.29 ms
+- **Recursive Fibonacci** took 14.67 ms with direct calls and 28.61 ms
   without them. Its recursive calls allocate no managed objects.
 
 ## Reproduce the results
@@ -149,14 +230,17 @@ cabal bench native --benchmark-options="-m pattern /alml/whole-program/malloc/"
 cabal bench native --benchmark-options="-m pattern /alml/whole-program/slab/"
 ```
 
-The tables above use a short run with Criterion 1.6.5.0. The times
-come from the CSV `Mean` column, converted from seconds to milliseconds.
-The latest run measured all 45 slab/all cases, including the whole-program
-baseline without LTO. Other timings are from earlier runs. The following
-command reproduces the 45 cases. Use the default time limit for longer runs.
+All 153 Almost ML timings use the runtime with inline allocator helpers,
+reference counting and constructor initialization. The OCaml, Lean and
+MLton timings come from earlier runs. The two Hyperfine experiments above
+retain their original baselines.
+
+The tables use the Criterion 1.6.5.0 CSV `Mean` column in milliseconds.
+To reproduce the short Almost ML run, use the command below. Omit `-L 0.1`
+for longer measurements.
 
 ```sh
-cabal bench native --benchmark-options="-L 0.1 --csv results.csv -m pattern /slab/all"
+cabal bench native --benchmark-options="-L 0.1 --csv results.csv -m pattern /alml/"
 ```
 
 The runner discovers each `bench/*/*.sml` file and its matching `.ml`

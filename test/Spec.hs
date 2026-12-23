@@ -99,7 +99,7 @@ checkSeparate c = temporary $ \src -> temporary $ \unit -> temporary $ \out -> d
   callProcess cc ["-std=c11", "-Iruntime", "-x", "c", "-c", src, "-o", unit]
   expected <- runNative defaults c
   forM_ [Slab, Malloc] $ \allocator -> do
-    callProcess cc ["-std=c11", "-DALML_STATS=1", unit, "runtime/main.c", "runtime/lib.c", allocatorSource allocator, "-o", out]
+    callProcess cc (allocatorFlags allocator ++ ["-std=c11", "-DALML_STATS=1", unit, "runtime/main.c", "runtime/lib.c", "-o", out])
     (status, result, stats) <- readProcessWithExitCode out ["arg"] ""
     assert (status == ExitSuccess && (result, stats) == expected) (show (status, result, stats))
 
@@ -193,6 +193,7 @@ checkModules = withSystemTempDirectory "alml-module-tests" $ \dir -> do
         assert (compiled == ExitSuccess) errors
         (status, out, stats) <- readProcessWithExitCode output [] ""
         assert (status == ExitSuccess && out == expected && "alloc=" `isInfixOf` stats) (show (out, stats))
+        pure stats
   createDirectory emitted
   let existing = emitted </> "main.c"
   writeFile existing "user file"
@@ -201,18 +202,19 @@ checkModules = withSystemTempDirectory "alml-module-tests" $ \dir -> do
   assert (isLeft conflict && preserved == "user file") "overwrote an unrelated file"
   removeFile existing
   _ <- emitDirectory src
-  runEmitted
+  sourceStats <- runEmitted
   let checkPrelude artifact = do
         artifacts <- lines <$> readFile (emitted </> "inputs.rsp")
         assert (filter (isInfixOf "alml_mod_Prelude.") artifacts == [artifact]) (show artifacts)
   checkPrelude "alml_mod_Prelude.c"
   _ <- emitDirectory objects
-  runEmitted
+  objectStats <- runEmitted
+  assert (sourceStats == objectStats) (show (sourceStats, objectStats))
   checkPrelude "alml_mod_Prelude.o"
   native defaults True whole >>= either fail (Mod.emitStandalone emitted)
-  runEmitted
+  _ <- runEmitted
   _ <- emitDirectory src
-  runEmitted
+  _ <- runEmitted
   let reject dirs = do
         result <- tryIOError (Mod.build (search dirs) defaults Mod.CheckOnly client)
         assert (isLeft result) "accepted invalid compiled module"

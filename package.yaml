@@ -27,8 +27,8 @@ data-files:
 - runtime/program.h
 - runtime/lib.c
 - runtime/main.c
-- runtime/runtime.c
-- runtime/runtime-no-slab.c
+- runtime/allocator.h
+- runtime/allocator-no-slab.h
 - library/*.ml
 
 ghc-options:

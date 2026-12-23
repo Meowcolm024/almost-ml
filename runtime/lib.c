@@ -1,15 +1,19 @@
+#define ALML_RUNTIME_IMPL
 #include "runtime.h"
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef ALML_STATS
-#define ALML_STATS 0
+#ifndef ALML_ALLOCATOR
+#define ALML_ALLOCATOR "allocator.h"
 #endif
+#include ALML_ALLOCATOR
 
 static int argc_ml;
 static char **argv_ml;
-static size_t allocs, frees, retains, releases, hits, misses, live_bytes, peak;
+const bool alml_stats_enabled = ALML_STATS;
+size_t alml_retains, alml_releases;
+static size_t allocs, frees, hits, misses, live_bytes, peak;
 
 void alml_init(int argc, char **argv) {
   argc_ml = argc;
@@ -33,7 +37,7 @@ V alml_divide(V x, V y, bool remainder) {
   return num(remainder ? r : q);
 }
 
-static Obj *allocate(size_t bytes) {
+Obj *alml_allocate(size_t bytes) {
   if (bytes > SIZE_MAX - sizeof(Obj))
     alml_panic("allocation overflow");
   size_t total = sizeof(Obj) + bytes;
@@ -49,33 +53,21 @@ static Obj *allocate(size_t bytes) {
   }
   return p;
 }
-V alml_retain(V x) {
-  if (!(x & 1)) {
-    if (ALML_STATS)
-      retains++;
-    obj(x)->rc++;
-  }
-  return x;
-}
-// Intrusive work list of zero-count objects. No native recursion.
-static Obj *enqueue(V x, Obj *pending) {
-  if (x & 1)
-    return pending;
-  if (ALML_STATS)
-    releases++;
-  Obj *p = obj(x);
-  if (--p->rc)
-    return pending;
-  p->next = pending;
-  return p;
-}
-void alml_release(V x) {
-  Obj *pending = enqueue(x, NULL);
+
+// The caller already dropped the last reference. Drain the entire chain
+// iteratively so releasing a deep list never recurses on the native stack.
+void alml_destroy(Obj *pending) {
+  pending->next = NULL;
   while (pending) {
     Obj *p = pending;
     pending = p->next;
-    for (size_t i = 0; i < p->n; i++)
-      pending = enqueue(p->fields[i], pending);
+    for (size_t i = 0; i < p->n; i++) {
+      Obj *child = alml_drop(p->fields[i]);
+      if (child) {
+        child->next = pending;
+        pending = child;
+      }
+    }
     if (ALML_STATS) {
       frees++;
       live_bytes -= p->bytes;
@@ -83,6 +75,7 @@ void alml_release(V x) {
     alml_recycle(p);
   }
 }
+
 Obj *alml_reset(V x, size_t n) {
   if (!(x & 1) && obj(x)->rc == 1 && obj(x)->n == n) {
     Obj *p = obj(x);
@@ -98,22 +91,11 @@ Obj *alml_reset(V x, size_t n) {
   alml_release(x);
   return NULL;
 }
-V alml_make(Obj *token, int tag, const AlmlFn *fn, size_t n, const V *xs) {
-  if (!n && tag >= 0)
-    return num(tag);
-  Obj *p = token ? token : allocate(n * sizeof(V));
-  p->tag = tag;
-  p->fn = fn;
-  p->n = n;
-  if (n)
-    memcpy(p->fields, xs, n * sizeof(V));
-  return (V)p;
-}
 
 V alml_text(const char *s, size_t n) {
   if (n == SIZE_MAX)
     alml_panic("string too large");
-  Obj *p = allocate(n + 1);
+  Obj *p = alml_allocate(n + 1);
   p->tag = -2;
   if (s && n)
     memcpy(p->fields, s, n);
@@ -212,6 +194,6 @@ int alml_shutdown(void) {
     fprintf(stderr,
             "alloc=%zu free=%zu retain=%zu release=%zu reuse=%zu missed=%zu "
             "peak_bytes=%zu\n",
-            allocs, frees, retains, releases, hits, misses, peak);
+            allocs, frees, alml_retains, alml_releases, hits, misses, peak);
   return ALML_STATS && allocs != frees;
 }

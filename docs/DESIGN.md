@@ -211,11 +211,25 @@ remain visible in `dump-rc`. Use `--no-elide-rc` to emit them all.
 ### Runtime and generated code
 
 `runtime/runtime.h` defines the value layout, inline accessors and the
-`alml_*` interface. `runtime/lib.c` owns reference counting, constructor
-reuse, primitives, process arguments and optional statistics. It links
-with one allocator, either `runtime/runtime.c` for slabs or
-`runtime/runtime-no-slab.c` for malloc. `runtime/main.c` initializes the
-library, calls `alml_entry`, releases its result and shuts down the heap.
+`alml_*` interface. Generated units can inline retains, releases and
+constructor initialization. A final release transfers the object to
+`alml_destroy`, which drains an iterative work list. Constructors use
+the caller's reuse token or request storage from `alml_allocate`. Constant
+field counts let Clang specialize the copy at each call site.
+
+Executable builds fix `ALML_STATS` when compiling each source unit.
+Precompiled modules read `alml_stats_enabled` from the linked runtime
+so the same object works with either setting. The library still exports
+`alml_retain`, `alml_release` and `alml_make` for older objects.
+
+`runtime/lib.c` owns allocation, destruction, reset, primitives, process
+arguments and optional statistics. It includes
+one private allocator header, `runtime/allocator.h` for slabs or
+`runtime/allocator-no-slab.h` for malloc. Only `lib.c` includes the header,
+so the static slab pools belong to one translation unit. The allocator
+helpers are `static inline` and sit outside the public runtime ABI.
+`runtime/main.c` initializes the library, calls `alml_entry`, releases
+its result and shuts down the heap.
 
 `Backend` emits a dispatcher for each translation unit. A closure points
 to a static descriptor containing its arity, local ID and dispatcher.
@@ -228,6 +242,7 @@ using the same module graph and link driver as separate compilation.
 Run the C compiler from that directory with `@inputs.rsp` to use the
 current source units and precompiled objects. Repeated runs may overwrite
 files tracked in `.alml-files` and leave older, unused files in place.
+The selected allocator is always emitted as `allocator.h`.
 `emit-c -o DIR --whole-program` and
 `compile --whole-program` bundle the runtime and program into one standalone unit. Native builds select the allocator with
 `--no-slab` and statistics with `--stats`.

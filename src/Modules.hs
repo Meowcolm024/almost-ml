@@ -13,7 +13,7 @@ import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
 import Discovery qualified as D
-import Lib (Allocator, allocatorSource)
+import Lib (Allocator, allocatorFlags, allocatorHeader, statsHeader, statsValue)
 import Ownership (ownershipWithImports)
 import Paths_almost_ml (getDataFileName)
 import Syntax (Decl, Expr, Lit (U), Name)
@@ -212,14 +212,14 @@ emitStandalone output code = withEmission output $ \dir -> do
 emitRuntime :: FilePath -> Allocator -> Bool -> [(Interface, FilePath)] -> IO ()
 emitRuntime dir allocator stats units = do
   let copy src dest = getDataFileName src >>= \file -> copyFile file (dir </> dest)
-  copy "runtime/runtime.h" "runtime.h"
+  header <- getDataFileName "runtime/runtime.h" >>= T.readFile
+  T.writeFile (dir </> "runtime.h") (statsHeader stats <> header)
   copy "runtime/program.h" "program.h"
   copy "runtime/main.c" "main.c"
-  copy (allocatorSource allocator) "runtime.c"
-  lib <- getDataFileName "runtime/lib.c" >>= T.readFile
-  T.writeFile (dir </> "lib.c") (if stats then "#define ALML_STATS 1\n" <> lib else lib)
+  copy (allocatorHeader allocator) "allocator.h"
+  copy "runtime/lib.c" "lib.c"
   writeFile (dir </> "entry.c") (linkEntry (map fst units))
-  writeFile (dir </> "inputs.rsp") (unlines (["main.c", "runtime.c", "lib.c", "entry.c"] ++ map snd units))
+  writeFile (dir </> "inputs.rsp") (unlines (["main.c", "lib.c", "entry.c"] ++ map snd units))
 
 data Target = CheckOnly | Library FilePath | EmitC Allocator Bool FilePath | Executable Allocator Bool Bool FilePath
 
@@ -228,6 +228,9 @@ build search opts target path = do
   input <- T.readFile path
   D.Source name dirs ds result <- D.loadSource search path input
   let sanitize = case target of Executable _ _ flag _ -> flag; _ -> False
+      statsFlags = case target of
+        Executable _ stats _ _ -> ["-DALML_STATS=" ++ statsValue stats]
+        _ -> []
       workspace action = case target of
         EmitC _ _ dir -> withEmission dir action
         Library dir -> createDirectoryIfMissing True dir >> action dir
@@ -256,7 +259,7 @@ build search opts target path = do
               withSystemTempDirectory "alml-c" $ \tmp -> do
                 let source = tmp </> "module.c"
                 T.writeFile source src
-                cc sanitize ["-c", source, "-o", file "o"]
+                cc sanitize (statsFlags ++ ["-c", source, "-o", file "o"])
               T.writeFile (file "almi") ("ALML2\n" <> T.pack (show iface))
               pure (file "o")
           pure ((iface, artifact), t)
@@ -276,12 +279,12 @@ build search opts target path = do
     (mainUnit, t) <- compile built home decls end
     case target of
       EmitC allocator stats _ -> emitRuntime dir allocator stats (built ++ [mainUnit])
-      Executable allocator stats _ output -> do
+      Executable allocator _ _ output -> do
         let units = built ++ [mainUnit]
             entry = dir </> "entry.c"
         writeFile entry (linkEntry (map fst units))
-        files <- mapM getDataFileName ["runtime/main.c", "runtime/lib.c", allocatorSource allocator]
-        cc sanitize (["-DALML_STATS=1" | stats] ++ files ++ [entry] ++ map snd units ++ ["-o", output])
+        files <- mapM getDataFileName ["runtime/main.c", "runtime/lib.c"]
+        cc sanitize (allocatorFlags allocator ++ statsFlags ++ files ++ [entry] ++ map snd units ++ ["-o", output])
       _ -> pure ()
     pure t
 
